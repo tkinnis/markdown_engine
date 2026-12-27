@@ -1,8 +1,11 @@
+import 'dart:io';
 import 'dart:isolate';
-import 'dart:math' as math;
 
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:test/test.dart';
+
+import 'support/growth.dart';
+import 'support/repo_root.dart';
 
 /// An input that repeats one construct `size` times, and the options that
 /// reach the scan it is meant for.
@@ -11,51 +14,6 @@ typedef _GrowthCase = ({
   String Function(int n) input,
   MarkdownOptions options,
 });
-
-/// Fails when [large], the work of [small] on an input four times as long,
-/// costs eight times as much or more: linear work costs four times as much
-/// and quadratic work sixteen.
-///
-/// Another process on the machine can only make a run slower, so the fastest
-/// of several runs approaches the cost of the work itself. The two sizes take
-/// turns, and while the ratio is at the bound more runs are taken, up to a
-/// fixed count: quadratic work stays above the bound in every one of them.
-void _expectSubquadratic({
-  required void Function() small,
-  required void Function() large,
-}) {
-  const double bound = 8;
-  const int minRounds = 10;
-  const int maxRounds = 30;
-
-  int timed(void Function() work) {
-    final Stopwatch watch = Stopwatch()..start();
-    work();
-    return watch.elapsedMicroseconds;
-  }
-
-  // The first runs include compiling the code they reach.
-  large();
-  small();
-
-  int bestSmall = timed(small);
-  int bestLarge = timed(large);
-  for (
-    int round = 1;
-    round < maxRounds && (round < minRounds || bestLarge >= bound * bestSmall);
-    round++
-  ) {
-    bestSmall = math.min(bestSmall, timed(small));
-    bestLarge = math.min(bestLarge, timed(large));
-  }
-  expect(
-    bestLarge / bestSmall,
-    lessThan(bound),
-    reason:
-        'four times the input took $bestLarge us against $bestSmall us, '
-        'each the fastest of up to $maxRounds runs',
-  );
-}
 
 void main() {
   const MarkdownEngine engine = MarkdownEngine();
@@ -237,49 +195,91 @@ void main() {
     // text, so a scan that starts again at every position is quadratic.
     final Map<String, _GrowthCase> scans = <String, _GrowthCase>{
       'an open tag with a long run of spaces': (
-        size: 20000,
+        size: 5000,
         input: (int n) => '<a ${' ' * n}>x',
         options: const MarkdownOptions(sanitizeHtml: true),
       ),
       'repeated script openers with no end': (
-        size: 4000,
+        size: 1000,
         input: (int n) => '<script ' * n,
         options: const MarkdownOptions(sanitizeHtml: true),
       ),
       'a heading with a long run of spaces before a broken id': (
-        size: 40000,
+        size: 10000,
         input: (int n) => '# a${' ' * n}{#bad!',
         options: const MarkdownOptions(explicitHeadingIds: true),
       ),
       'a run of less-than signs': (
-        size: 12500,
+        size: 3125,
         input: (int n) => '<' * n,
         options: const MarkdownOptions(),
       ),
       'dollar signs that never close': (
-        size: 2000,
+        size: 500,
         input: (int n) => r'$a ' * n,
         options: const MarkdownOptions(),
       ),
       'a run of asterisks': (
-        size: 50000,
+        size: 12500,
         input: (int n) => '*' * n,
         options: const MarkdownOptions(),
       ),
       'tags with attributes that never close': (
-        size: 2500,
+        size: 625,
         input: (int n) => '${'<a x=1 ' * n}<b >',
         options: const MarkdownOptions(),
       ),
     };
+    // Mutation: compare the large sample with one run of the small input in
+    // place of [growthFactor] runs (red: the linear scan).
+    test('the growth of a linear scan and of one that starts again at every '
+        'position lie on either side of the bound', () {
+      int found = 0;
+      void scanFrom(String text, int start) {
+        for (int i = start; i < text.length; i++) {
+          if (text.codeUnitAt(i) == 0x3E) {
+            found++;
+          }
+        }
+      }
+
+      double growthOf(int size, void Function(String text) work) {
+        final String small = '<' * size;
+        final String large = '<' * (growthFactor * size);
+        return measureGrowth(
+          small: () => work(small),
+          large: () => work(large),
+        );
+      }
+
+      void restarting(String text) {
+        for (int i = 0; i < text.length; i++) {
+          scanFrom(text, i);
+        }
+      }
+
+      expect(
+        growthOf(20000, (String text) => scanFrom(text, 0)),
+        lessThan(growthBound),
+      );
+      expect(growthOf(400, restarting), greaterThan(growthBound));
+      expect(found, 0);
+    });
+
+    // Mutations: let `_matchAngleAutolink` read past a `<` and past the last
+    // `>` (red: the less-than signs), or read the whole buffer at each append
+    // of a stream (red: the stream).
     for (final MapEntry<String, _GrowthCase>(key: name, value: scan)
         in scans.entries) {
       test('the cost of $name does not grow with its square', () {
         final String small = scan.input(scan.size);
-        final String large = scan.input(4 * scan.size);
-        _expectSubquadratic(
-          small: () => engine.renderToHtml(small, options: scan.options),
-          large: () => engine.renderToHtml(large, options: scan.options),
+        final String large = scan.input(growthFactor * scan.size);
+        expect(
+          measureGrowth(
+            small: () => engine.renderToHtml(small, options: scan.options),
+            large: () => engine.renderToHtml(large, options: scan.options),
+          ),
+          lessThan(growthBound),
         );
       });
     }
@@ -589,7 +589,7 @@ Foot[^1] and second[^2].
 
     test(
       'StreamingMarkdownController enforces listeners, stability, finish resume & scaling',
-      () {
+      () async {
         final StreamingMarkdownController ctrl = StreamingMarkdownController(
           options: const MarkdownOptions(
             budgets: MarkdownBudgets(maxInputLength: 100),
@@ -641,7 +641,18 @@ Foot[^1] and second[^2].
         // the reparsed tail.
         expect(calls, 7);
 
-        // A stream of four times the chunks costs about four times as much.
+        // A stream's cost grows with its chunks, not with their square.
+        final ProcessResult growth =
+            await Process.run(Platform.resolvedExecutable, <String>[
+              '--packages=$repoRoot/.dart_tool/package_config.json',
+              packagePath('test/support/stream_growth.dart'),
+            ]);
+        expect(growth.exitCode, 0, reason: '${growth.stderr}');
+        expect(
+          double.parse((growth.stdout as String).trim()),
+          lessThan(growthBound),
+        );
+
         StreamingMarkdownController streamOf(int chunks) {
           final StreamingMarkdownController stream =
               StreamingMarkdownController(options: const MarkdownOptions.gfm());
@@ -652,11 +663,6 @@ Foot[^1] and second[^2].
           }
           return stream;
         }
-
-        _expectSubquadratic(
-          small: () => streamOf(100).finish(),
-          large: () => streamOf(400).finish(),
-        );
 
         final StreamingMarkdownController largeStream = streamOf(200);
         expect(largeStream.settledBlockCount, greaterThan(100));
