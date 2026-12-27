@@ -154,6 +154,7 @@ Future<void> _pumpGoldenDocument(
   MarkdownBlockDecorations? blockDecorations,
   EdgeInsetsGeometry padding = const EdgeInsets.all(20.0),
   MarkdownDocument? document,
+  String? codeFontFamily,
 }) async {
   tester.view.physicalSize = viewportSize;
   tester.view.devicePixelRatio = 1.0;
@@ -166,8 +167,16 @@ Future<void> _pumpGoldenDocument(
       ? const Color(0xFF0B1120)
       : const Color(0xFFFFFFFF);
   final MarkdownThemeData mdTheme = isDark
-      ? const MarkdownThemeData.dark(fontSize: 15.0, blockSpacing: 10.0)
-      : const MarkdownThemeData.light(fontSize: 15.0, blockSpacing: 10.0);
+      ? MarkdownThemeData.dark(
+          fontSize: 15.0,
+          blockSpacing: 10.0,
+          codeFontFamily: codeFontFamily,
+        )
+      : MarkdownThemeData.light(
+          fontSize: 15.0,
+          blockSpacing: 10.0,
+          codeFontFamily: codeFontFamily,
+        );
 
   Widget body = RepaintBoundary(
     key: const Key('golden-root'),
@@ -254,7 +263,7 @@ A top-level paragraph with a bar beside it, long enough to wrap onto a second li
 - Third item
 ''';
 
-const String _wrappedBlocksGoldenMarkdown = '''
+const String _wrappedBlocksGoldenMarkdown = r'''
 <h1 align="center">
 
 First line of the heading
@@ -269,6 +278,18 @@ First paragraph of the link
 
 Second paragraph of the link
 
+```dart
+final String what = 'code in the link';
+```
+
+$$
+a^2 + b^2 = c^2
+$$
+
+| Link | Table |
+| - | - |
+| A cell | Another |
+
 </a>
 
 <b>
@@ -277,6 +298,18 @@ First bold paragraph
 
 - A bold list item
 
+```dart
+final String what = 'code in the bold element';
+```
+
+$$
+a^2 + b^2 = c^2
+$$
+
+| Bold element | Table |
+| - | - |
+| A cell | Another |
+
 </b>
 
 > <a href="https://example.com">
@@ -284,6 +317,10 @@ First bold paragraph
 > First paragraph of the quoted link
 >
 > Second paragraph of the quoted link
+>
+> ```dart
+> final String what = 'code in the quoted link';
+> ```
 >
 > </a>
 
@@ -1431,8 +1468,12 @@ void main() {
   // HTML elements hold several blocks each.
   //
   // Mutation that must redden these goldens: lose a block's inherited
-  // context on the way from the other isolate (the headings' and the bold
-  // blocks' text is drawn as body text and the links are not coloured).
+  // context on the way from the other isolate (the headings are body text,
+  // the formula in the link has the text's colour, and the code in the bold
+  // element is not bold). The other text of the link and of the bold element
+  // holds its style itself and is drawn the same. Losing only the link moves
+  // 284 pixels, 0.05% of the image, which the tolerance on macOS is below;
+  // on the other platforms `background_parse_view_test.dart` holds each.
   group('HTML elements round blocks, read in the background', () {
     for (final bool isDark in <bool>[false, true]) {
       final String name =
@@ -1452,13 +1493,15 @@ void main() {
           tester,
           markdown: source,
           document: reader.document,
-          viewportSize: const Size(560.0, 620.0),
+          viewportSize: const Size(560.0, 1000.0),
           isDark: isDark,
+          // The code font of the other goldens is loaded without its bold.
+          codeFontFamily: 'Roboto',
         );
         await _expectGolden(
           find.byKey(const Key('golden-root')),
           'goldens/$name.png',
-          precisionTolerance: Platform.isMacOS ? 0.002 : 0.06,
+          precisionTolerance: Platform.isMacOS ? 0.0002 : 0.06,
         );
       });
     }
