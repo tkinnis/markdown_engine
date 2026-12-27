@@ -39,6 +39,7 @@ import 'package:markdown_engine/src/ast.dart'
         // shared with this builder.
         // ignore: invalid_use_of_internal_member
         isFootnoteInlineBlockList,
+        leadsHeadingGroup,
         rawAlignedAnchorId,
         rawHtmlBlockOptions,
         rawPreResolvedHtmlFragment,
@@ -74,7 +75,8 @@ import 'block_gap.dart'
         blockEdgeChain,
         blockGap,
         listItemGapAfter,
-        listUsesScalarItemGap;
+        listUsesScalarItemGap,
+        opensHeadingOf;
 import 'block_scope.dart';
 import 'built_in_math.dart';
 import 'built_in_mermaid.dart';
@@ -2414,7 +2416,6 @@ Widget buildMarkdownBlockWidget(
   MarkdownBlockRenderContext renderContext, {
   bool isTopLevel = false,
   bool? emitTopLevelSemantics,
-  bool suppressHeadingDivider = false,
   bool suppressHeadingTopPadding = false,
   MarkdownRowSlice? slice,
   FootnoteBackLinkRun? trailingBackLinks,
@@ -2479,7 +2480,6 @@ Widget buildMarkdownBlockWidget(
         childRenderContext,
         isTopLevel: isTopLevel,
         emitTopLevelSemantics: emitTopLevelSemantics,
-        suppressDivider: suppressHeadingDivider,
         suppressTopPadding: suppressHeadingTopPadding,
       );
     case ParagraphNode():
@@ -4758,37 +4758,45 @@ final class _ColumnFacts {
   /// its one block alone ([_columnBuildsSoleBlockAlone]).
   late final VisibleBlocks? visible;
 
-  bool isSplitLeadHeadingAt(int index) {
+  /// Whether the block at [index] is the heading that leads a group, draws no
+  /// line and has a block that draws after it in [blocks], which takes the
+  /// space above the heading.
+  bool isLinelessLeadHeadingAt(int index) {
     final MarkdownBlockNode block = blocks[index];
-    if (block is! HeadingNode) {
+    if (block is! HeadingNode || !leadsHeadingGroup(block)) {
       return false;
-    }
-    if (index + 1 < blocks.length &&
-        htmlInheritedContextOf(blocks[index + 1])?.headingLevel ==
-            block.level) {
-      return true;
     }
     final VisibleBlocks? reader = visible;
-    if (reader != null) {
-      final int next = reader.nextVisibleIndex(index);
-      if (next < blocks.length &&
-          htmlInheritedContextOf(blocks[next])?.headingLevel == block.level) {
-        return true;
-      }
-    }
-    return false;
+    return reader != null &&
+        reader.nextVisibleIndex(index) < blocks.length &&
+        !inlinesDrawLine(
+          block.children,
+          resolveHtml: renderContext.resolveHtml,
+          softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
+        );
   }
 
-  bool isLinelessSplitLeadHeadingAt(int index) {
-    if (!isSplitLeadHeadingAt(index)) {
+  /// Whether the block at [index] draws nothing but the space above the
+  /// heading the next one that draws goes on with, so the column's first line
+  /// is in a later block.
+  bool _drawsNoLineBeforeHeadingAt(int index) {
+    if (isLinelessLeadHeadingAt(index)) {
+      return true;
+    }
+    final MarkdownBlockNode block = blocks[index];
+    if (block is! HtmlBlockNode) {
       return false;
     }
-    final HeadingNode heading = blocks[index] as HeadingNode;
-    return !inlinesDrawLine(
-      heading.children,
-      resolveHtml: renderContext.resolveHtml,
-      softBreakAsHardBreak: renderContext.softBreakAsHardBreak,
-    );
+    final int next = visible!.nextVisibleIndex(index);
+    MarkdownBlockNode edge(BlockEdge edge) => blockEdgeChain(
+      block,
+      edge,
+      showFrontmatter: false,
+      fallbackOptions: fallbackOptions,
+    ).last;
+    return next < blocks.length &&
+        opensHeadingOf(block, blocks[next], fallbackOptions: fallbackOptions) &&
+        identical(edge(BlockEdge.top), edge(BlockEdge.bottom));
   }
 
   double linelessLeadTopPadding(int leadIndex) {
@@ -4839,19 +4847,19 @@ final class _ColumnFacts {
     if (!hasEmpty) {
       for (int i = 0; i < n - 1; i++) {
         after[i] =
-            isLinelessSplitLeadHeadingAt(i) ||
+            isLinelessLeadHeadingAt(i) ||
                 !reader.takesGapAfter(i, trailingSpacing: false)
             ? 0.0
             : _gap(blocks[i], const <MarkdownBlockNode>[], blocks[i + 1]);
-        if (i > 0 && isLinelessSplitLeadHeadingAt(i - 1)) {
+        if (i > 0 && isLinelessLeadHeadingAt(i - 1)) {
           setExtra(i, linelessLeadTopPadding(i - 1));
         }
       }
-      if (n > 1 && isLinelessSplitLeadHeadingAt(n - 2)) {
+      if (n > 1 && isLinelessLeadHeadingAt(n - 2)) {
         setExtra(n - 1, linelessLeadTopPadding(n - 2));
       }
       while (firstBaseline < n - 1 &&
-          isLinelessSplitLeadHeadingAt(firstBaseline)) {
+          _drawsNoLineBeforeHeadingAt(firstBaseline)) {
         firstBaseline++;
       }
       return MarkdownColumnGaps._(after, extra, firstBaseline, false);
@@ -4874,8 +4882,8 @@ final class _ColumnFacts {
     int current = firstVisible;
     double pending = 0.0;
     while (current < n) {
-      final bool isLinelessLead = isLinelessSplitLeadHeadingAt(current);
-      if (!found && !isLinelessLead) {
+      final bool isLinelessLead = isLinelessLeadHeadingAt(current);
+      if (!found && !_drawsNoLineBeforeHeadingAt(current)) {
         firstBaseline = current;
         found = true;
       }
@@ -4979,7 +4987,6 @@ Widget _buildBlockColumn(
     BuildContext context,
     MarkdownBlockNode block,
     MarkdownBlockRenderContext renderContext, {
-    bool suppressHeadingDivider,
     bool suppressHeadingTopPadding,
     MarkdownRowSlice? slice,
   })?
@@ -5098,9 +5105,7 @@ Widget _buildBlockColumn(
   Widget buildChildAt(int index, {double extraTopPadding = 0.0}) {
     final MarkdownBlockNode block = blocks[index];
     final MarkdownBlockRenderContext childContext = contextOf(index);
-    final bool suppressDivider = facts.isSplitLeadHeadingAt(index);
-    final bool suppressTopPadding =
-        suppressDivider && facts.isLinelessSplitLeadHeadingAt(index);
+    final bool suppressTopPadding = facts.isLinelessLeadHeadingAt(index);
     final MarkdownRowSlice? inner = slice != null && index == slice.start
         ? slice.inner
         : null;
@@ -5112,7 +5117,6 @@ Widget _buildBlockColumn(
               context,
               block,
               childContext,
-              suppressHeadingDivider: suppressDivider,
               suppressHeadingTopPadding: suppressTopPadding,
               slice: inner,
             )
@@ -5120,7 +5124,6 @@ Widget _buildBlockColumn(
               context,
               block,
               childContext,
-              suppressHeadingDivider: suppressDivider,
               suppressHeadingTopPadding: suppressTopPadding,
               slice: inner,
             );
@@ -5135,14 +5138,10 @@ Widget _buildBlockColumn(
         ? trailingBackLinks
         : null;
     final Object? effectiveFacts =
-        !suppressDivider &&
-            !suppressTopPadding &&
-            extraTopPadding == 0.0 &&
-            backLinks == null
+        !suppressTopPadding && extraTopPadding == 0.0 && backLinks == null
         ? reuseFacts
         : (
             reuseFacts,
-            suppressDivider,
             suppressTopPadding,
             extraTopPadding,
             backLinks?.drawnFacts,
@@ -5158,14 +5157,12 @@ Widget _buildBlockColumn(
                 context,
                 block,
                 childContext,
-                suppressHeadingDivider: suppressDivider,
                 suppressHeadingTopPadding: suppressTopPadding,
               )
             : buildMarkdownBlockWidget(
                 context,
                 block,
                 childContext,
-                suppressHeadingDivider: suppressDivider,
                 suppressHeadingTopPadding: suppressTopPadding,
                 trailingBackLinks: backLinks,
               );
@@ -5854,7 +5851,6 @@ Widget _buildHeading(
   MarkdownBlockRenderContext renderContext, {
   bool isTopLevel = false,
   bool? emitTopLevelSemantics,
-  bool suppressDivider = false,
   bool suppressTopPadding = false,
 }) {
   final MarkdownThemeData theme = renderContext.theme;
@@ -5867,9 +5863,10 @@ Widget _buildHeading(
     MarkdownHeadingSemantics.none => false,
   };
   final FastTextChrome baseChrome = headingChromeOf(node.level, bm, theme);
+  // The block that ends a heading's group draws the group's rule.
   final FastTextChrome chrome = suppressTopPadding
       ? FastTextChrome.none
-      : (suppressDivider
+      : (leadsHeadingGroup(node)
             ? FastTextChrome(topPadding: baseChrome.topPadding)
             : baseChrome);
   final Widget? linelessHeading = inlineLeafFor(
@@ -9190,7 +9187,6 @@ Widget _buildHtmlChildBlock(
   MarkdownBlockNode block,
   MarkdownBlockRenderContext renderContext, {
   required bool emitTopLevelSemantics,
-  bool suppressHeadingDivider = false,
   bool suppressHeadingTopPadding = false,
   MarkdownRowSlice? slice,
 }) {
@@ -9203,7 +9199,6 @@ Widget _buildHtmlChildBlock(
     block,
     childContext,
     emitTopLevelSemantics: block is HeadingNode ? emitTopLevelSemantics : null,
-    suppressHeadingDivider: suppressHeadingDivider,
     suppressHeadingTopPadding: suppressHeadingTopPadding,
     slice: slice,
   );
@@ -9349,7 +9344,6 @@ Widget _buildHtmlFragmentBlocks(
           BuildContext ctx,
           MarkdownBlockNode block,
           MarkdownBlockRenderContext childContext, {
-          bool suppressHeadingDivider = false,
           bool suppressHeadingTopPadding = false,
           MarkdownRowSlice? slice,
         }) => _buildHtmlChildBlock(
@@ -9357,7 +9351,6 @@ Widget _buildHtmlFragmentBlocks(
           block,
           childContext,
           emitTopLevelSemantics: emitTopLevelSemantics,
-          suppressHeadingDivider: suppressHeadingDivider,
           suppressHeadingTopPadding: suppressHeadingTopPadding,
           slice: slice,
         ),

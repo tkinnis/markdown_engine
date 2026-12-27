@@ -1425,24 +1425,33 @@ final class HtmlWrapperEntry {
 }
 
 /// Content-keyed HTML context inherited by a block distributed from an inline
-/// wrapper or heading group, or carrying an admission rest omission.
+/// wrapper or heading group, marking the heading that leads such a group, or
+/// carrying an admission rest omission.
 @immutable
 final class HtmlInheritedContext {
   const HtmlInheritedContext({
     this.wrappers = const <HtmlWrapperEntry>[],
     this.headingLevel,
+    this.leadsHeadingGroup = false,
     this.endsHeadingGroup = false,
     this.restOmitted = false,
   });
 
   final List<HtmlWrapperEntry> wrappers;
   final int? headingLevel;
+
+  /// Whether the block is the heading of an HTML heading element whose later
+  /// blocks follow it, the last of them ending the group
+  /// ([endsHeadingGroup]). Those blocks can stand in other blocks than the
+  /// one that holds the heading.
+  final bool leadsHeadingGroup;
   final bool endsHeadingGroup;
   final bool restOmitted;
 
   bool get isEmpty =>
       wrappers.isEmpty &&
       headingLevel == null &&
+      !leadsHeadingGroup &&
       !endsHeadingGroup &&
       !restOmitted;
 
@@ -1451,6 +1460,7 @@ final class HtmlInheritedContext {
       identical(this, other) ||
       other is HtmlInheritedContext &&
           headingLevel == other.headingLevel &&
+          leadsHeadingGroup == other.leadsHeadingGroup &&
           endsHeadingGroup == other.endsHeadingGroup &&
           restOmitted == other.restOmitted &&
           _listEquals(wrappers, other.wrappers);
@@ -1459,6 +1469,7 @@ final class HtmlInheritedContext {
   int get hashCode => Object.hash(
     Object.hashAll(wrappers),
     headingLevel,
+    leadsHeadingGroup,
     endsHeadingGroup,
     restOmitted,
   );
@@ -1734,6 +1745,12 @@ _BlockFacts? _factsOfAttachment(HtmlRunAttachment? attachment) =>
 @pragma('vm:prefer-inline')
 HtmlInheritedContext? htmlInheritedContextOf(MarkdownBlockNode block) =>
     block._contentFacts?.context;
+
+/// Package-internal: whether [heading] opens an HTML heading element whose
+/// later blocks follow it ([HtmlInheritedContext.leadsHeadingGroup]).
+@pragma('vm:prefer-inline')
+bool leadsHeadingGroup(HeadingNode heading) =>
+    htmlInheritedContextOf(heading)?.leadsHeadingGroup ?? false;
 
 /// Package-internal: whether [heading] stands inside an enclosing heading
 /// element under `MarkdownOptions.resolveHtml`.

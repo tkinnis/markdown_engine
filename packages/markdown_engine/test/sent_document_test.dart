@@ -101,7 +101,7 @@ List<String> _facts(MarkdownDocument doc) {
   final List<String> out = <String>[];
   String context(HtmlInheritedContext? c) => c == null
       ? '-'
-      : '${c.headingLevel}/${c.endsHeadingGroup}/${c.restOmitted}/'
+      : '${c.headingLevel}/${c.leadsHeadingGroup}/${c.endsHeadingGroup}/${c.restOmitted}/'
             '${c.wrappers.map((HtmlWrapperEntry w) => '${w.tagName}:${w.destination}')}';
   String attachment(HtmlRunAttachment? a) => a == null
       ? '-'

@@ -335,6 +335,57 @@ $$
 Plain text after them.
 ''';
 
+const String _headingRoundParagraphsGoldenMarkdown = r'''
+Text above the heading.
+
+<h2>
+
+First line of the heading
+
+Second line of the heading
+
+</h2>
+
+Text below its rule.
+
+<h2>A lead line
+
+Second line after the lead
+
+</h2>
+
+> <h2>
+>
+> First line in the quote
+>
+> Second line in the quote
+>
+> </h2>
+
+- <h2>
+
+  First line in the item
+
+  Second line in the item
+
+  </h2>
+
+An empty heading keeps its rule.
+
+<h2></h2>
+
+A note[^note].
+
+[^note]:
+    <h2>
+
+    First line in the note
+
+    Second line in the note
+
+    </h2>
+''';
+
 const String _wrappedFootnoteBlocksGoldenMarkdown = r'''
 Notes that end in a heading[^heading][^heading], a link[^link], a bold element[^bold], centred text[^centre] and plain text[^plain].
 
@@ -1569,6 +1620,33 @@ void main() {
           tester,
           markdown: _wrappedFootnoteBlocksGoldenMarkdown,
           viewportSize: const Size(560.0, 520.0),
+          isDark: isDark,
+          options: const MarkdownOptions.github(),
+        );
+        await _expectGolden(
+          find.byKey(const Key('golden-root')),
+          'goldens/$name.png',
+        );
+      });
+    }
+  });
+
+  // An `<h2>` round two paragraphs, at the top level and in each container,
+  // with one rule below its last line, and an empty one with a rule of its own.
+  //
+  // Mutation that must redden these goldens: draw the rule of a heading that
+  // leads a group in `_buildHeading` (a rule above each first line).
+  group('an HTML heading round two paragraphs', () {
+    for (final bool isDark in <bool>[false, true]) {
+      final String name =
+          'html_heading_round_paragraphs_${isDark ? 'dark' : 'light'}';
+      testWidgets(name, (WidgetTester tester) async {
+        addTearDown(MarkdownBuiltInRenderers.clearCaches);
+        addTearDown(MarkdownBuiltInRenderers.dispose);
+        await _pumpGoldenDocument(
+          tester,
+          markdown: _headingRoundParagraphsGoldenMarkdown,
+          viewportSize: const Size(560.0, 760.0),
           isDark: isDark,
           options: const MarkdownOptions.github(),
         );

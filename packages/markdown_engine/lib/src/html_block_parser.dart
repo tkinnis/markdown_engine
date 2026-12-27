@@ -5564,6 +5564,7 @@ final class _HtmlAstBuilder {
         HtmlInheritedContext(
           wrappers: prev?.wrappers ?? const <HtmlWrapperEntry>[],
           headingLevel: prev?.headingLevel,
+          leadsHeadingGroup: prev?.leadsHeadingGroup ?? false,
           endsHeadingGroup: prev?.endsHeadingGroup ?? false,
           restOmitted: true,
         ),
@@ -7607,6 +7608,7 @@ final class _HtmlAstBuilder {
                 ? prev.wrappers
                 : wrappers,
             headingLevel: level,
+            leadsHeadingGroup: prev?.leadsHeadingGroup ?? false,
             endsHeadingGroup: prev?.endsHeadingGroup ?? false,
             restOmitted: prev?.restOmitted ?? false,
           ),
@@ -8214,6 +8216,9 @@ final class _HtmlAstBuilder {
       idPrefix: idPrefix,
     );
     _activeHeadingLevel = saved;
+    if (rest.isNotEmpty) {
+      out.last = _leadingHeadingGroup(heading);
+    }
     for (int i = 0; i < rest.length; i++) {
       final MarkdownBlockNode member = rest[i];
       out.add(
@@ -8226,6 +8231,26 @@ final class _HtmlAstBuilder {
             : member,
       );
     }
+  }
+
+  /// [heading], which the later blocks of its element follow, as a copy that
+  /// records it leads their group.
+  @useResult
+  HeadingNode _leadingHeadingGroup(HeadingNode heading) {
+    final HtmlInheritedContext? prev = htmlInheritedContextOf(heading);
+    return _standsFor(
+      heading,
+      attachHtmlInheritedContext(
+        heading,
+        HtmlInheritedContext(
+          wrappers: prev?.wrappers ?? const <HtmlWrapperEntry>[],
+          headingLevel: prev?.headingLevel,
+          leadsHeadingGroup: true,
+          endsHeadingGroup: prev?.endsHeadingGroup ?? false,
+          restOmitted: prev?.restOmitted ?? false,
+        ),
+      ),
+    );
   }
 
   /// [block], the last block of a heading element of [level] that holds
@@ -8253,6 +8278,8 @@ final class _HtmlAstBuilder {
       HtmlInheritedContext(
         wrappers: htmlInheritedContextOf(block)?.wrappers ?? wrappers,
         headingLevel: level,
+        leadsHeadingGroup:
+            htmlInheritedContextOf(block)?.leadsHeadingGroup ?? false,
         endsHeadingGroup: true,
       ),
     );
@@ -9050,6 +9077,11 @@ final class _HtmlAstBuilder {
           );
           _activeHeadingLevel = savedHeadingLevel;
           if (restBlocks.isNotEmpty) {
+            if (groupBlocks.isNotEmpty) {
+              groupBlocks.last = _leadingHeadingGroup(
+                groupBlocks.last as HeadingNode,
+              );
+            }
             for (int i = 0; i < restBlocks.length; i++) {
               final MarkdownBlockNode block = restBlocks[i];
               groupBlocks.add(

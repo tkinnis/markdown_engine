@@ -4,9 +4,15 @@ import 'package:flutter/foundation.dart' show immutable;
 import 'package:markdown_engine/markdown_engine.dart';
 // ignore: implementation_imports
 import 'package:markdown_engine/src/ast.dart'
-    show htmlBlockResolutionOptions, isAnonymousParagraph, isEmptyParagraphNode;
+    show
+        htmlBlockResolutionOptions,
+        htmlInheritedContextOf,
+        isAnonymousParagraph,
+        isEmptyParagraphNode,
+        leadsHeadingGroup;
 // ignore: implementation_imports
-import 'package:markdown_engine/src/drawn_inline.dart' show firstStepDraws;
+import 'package:markdown_engine/src/drawn_inline.dart'
+    show firstStepDraws, inlinesDrawLine;
 // ignore: implementation_imports
 import 'package:markdown_engine/src/html_block_parser.dart'
     show ResolvedHtmlFragment;
@@ -441,6 +447,44 @@ double _edgeMargin(
   return maxMargin;
 }
 
+/// Whether [a] ends in a heading that draws no line and leads the group [b]
+/// goes on with: the opening tag of an HTML `<h1>` or `<h2>` with nothing
+/// before its first block. That heading draws only the space above the
+/// heading's first line, which [b] draws.
+bool opensHeadingOf(
+  MarkdownBlockNode a,
+  MarkdownBlockNode b, {
+  bool showFrontmatter = false,
+  MarkdownOptions? fallbackOptions,
+}) {
+  if (a is! HtmlBlockNode && a is! HeadingNode) {
+    return false;
+  }
+  final MarkdownBlockNode last = blockEdgeChain(
+    a,
+    BlockEdge.bottom,
+    showFrontmatter: showFrontmatter,
+    fallbackOptions: fallbackOptions,
+  ).last;
+  return last is HeadingNode &&
+      last.level <= 2 &&
+      leadsHeadingGroup(last) &&
+      !inlinesDrawLine(
+        last.children,
+        resolveHtml: fallbackOptions?.resolveHtml ?? false,
+        softBreakAsHardBreak: fallbackOptions?.softBreakAsHardBreak ?? false,
+      ) &&
+      blockEdgeChain(
+        b,
+        BlockEdge.top,
+        showFrontmatter: showFrontmatter,
+        fallbackOptions: fallbackOptions,
+      ).any(
+        (MarkdownBlockNode block) =>
+            htmlInheritedContextOf(block)?.headingLevel == last.level,
+      );
+}
+
 /// Computes the collapsed vertical gap in [context] between facing visible
 /// blocks [a] and [b] separated by visually empty blocks [between].
 ///
@@ -448,7 +492,8 @@ double _edgeMargin(
 /// - When both [a] and [b] are non-null (interior), returns the maximum of
 ///   `bottom(a)`, `top(b)`, [BlockGapContext.floor], and
 ///   [BlockGapContext.emptyParagraphMargin] when [between] contains any
-///   explicit empty `<p></p>`.
+///   explicit empty `<p></p>`, or `0.0` when [a] ends in the opening of the
+///   heading that [b] goes on with ([opensHeadingOf]).
 /// - When [a] is `null` and [b] is non-null (leading), returns
 ///   [BlockGapContext.emptyParagraphMargin] when [between] contains any
 ///   explicit empty `<p></p>`, otherwise `0.0`.
@@ -471,6 +516,16 @@ double blockGap(
 }) {
   if (context._kind == _BlockGapKind.listItemBoundary ||
       (a != null && b != null)) {
+    if (a != null &&
+        b != null &&
+        opensHeadingOf(
+          a,
+          b,
+          showFrontmatter: showFrontmatter,
+          fallbackOptions: fallbackOptions,
+        )) {
+      return 0.0;
+    }
     final bool inListItem = context._kind != _BlockGapKind.blockContainer;
     final double bottomA = a == null
         ? 0.0
@@ -775,6 +830,7 @@ double topLevelBlockBottomSpacing(
       block is! AlignedBlockNode &&
       block is! HtmlBlockNode &&
       block is! ListItemNode &&
+      !(block is HeadingNode && leadsHeadingGroup(block)) &&
       !(block is ParagraphNode && isAnonymousParagraph(block)) &&
       theme.listMetrics.looseItemSpacing <= blockSpacing;
 

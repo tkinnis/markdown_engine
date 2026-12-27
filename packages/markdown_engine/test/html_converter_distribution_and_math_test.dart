@@ -1961,6 +1961,7 @@ void main() {
             wrappers: <HtmlWrapperEntry>[
               HtmlWrapperEntry(kind: HtmlWrapperKind.italic, tagName: 'i'),
             ],
+            leadsHeadingGroup: true,
           ),
         );
         final AlignedBlockNode bodyDiv =

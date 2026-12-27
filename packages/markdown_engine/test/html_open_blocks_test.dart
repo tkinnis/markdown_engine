@@ -11,6 +11,7 @@ import 'package:markdown_engine/src/ast.dart'
         htmlInheritedContextOf,
         isAnonymousParagraph,
         isEmptyParagraphNode,
+        leadsHeadingGroup,
         rawAlignedScope,
         rawParagraphInlines,
         rawTableCellBlocks,
@@ -301,6 +302,34 @@ void main() {
       expect(item.map(_kindOf), <String>['ParagraphNode', 'TableNode']);
       expect(_plain(item.first), 'item In item');
       expect(_plain(item.last), 'i');
+    });
+
+    // Mutations: leave the lead unmarked in `_foldHeading` (red: the pound
+    // sign heading), or in the heading branch of `_appendBlockElement` (red:
+    // the others). Mark a heading no block follows (red: the empty ones).
+    test('a heading that later blocks of its element follow records that it '
+        'leads their group', () {
+      final Map<String, bool> cases = <String, bool>{
+        '# Head <table><tr><td>x</td></tr></table>\n': true,
+        '<h2>\n\nFirst\n\nSecond\n\n</h2>\n': true,
+        '<h2>\n\nFirst': true,
+        '<h2>Lead\n\nSecond\n\n</h2>\n': true,
+        '<h2><p>First</p></h2>\n': true,
+        '<h2></h2>\n': false,
+        '<h2>\n\n</h2>\n\nAfter\n': false,
+        '<h2>\n\n# Inner\n\nAfter\n': false,
+        '# Plain\n\nAfter\n': false,
+      };
+      cases.forEach((String source, bool leads) {
+        final MarkdownBlockNode first = _engine
+            .parse(source, options: const MarkdownOptions.github())
+            .blocks
+            .first;
+        final HeadingNode heading =
+            (first is HtmlBlockNode ? first.resolvedBlocks.first : first)
+                as HeadingNode;
+        expect(leadsHeadingGroup(heading), leads, reason: source);
+      });
     });
 
     test('a caption in a heading counts toward the group slug', () {
