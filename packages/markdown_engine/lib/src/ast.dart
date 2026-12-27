@@ -1441,7 +1441,7 @@ final class HtmlInheritedContext {
   final int? headingLevel;
 
   /// Whether the block is the heading of an HTML heading element whose later
-  /// blocks follow it, the last of them ending the group
+  /// blocks follow it, the last of them that draws ending the group
   /// ([endsHeadingLevel]). Those blocks can stand in other blocks than the
   /// one that holds the heading.
   final bool leadsHeadingGroup;
