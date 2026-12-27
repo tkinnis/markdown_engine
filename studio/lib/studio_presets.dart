@@ -340,6 +340,16 @@ $$
 
   </h3>
 
+The next heading has one rule, below its second line.
+
+<h2>
+
+First line of the ruled heading
+
+Second line of the ruled heading
+
+</h2>
+
 A footnote holds a link of two paragraphs[^link].
 
 [^link]:

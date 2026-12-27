@@ -1501,6 +1501,30 @@ void _largeDocumentPresetTests() {
     expect(weightsOfCode('bold element'), isNot(contains(FontWeight.w400)));
     expect(weightsOfCode('bold element'), contains(FontWeight.w700));
 
+    // Mutation: draw the rule of a heading that leads a group and give it the
+    // gap of any heading (red: the first line stands a gap and a rule lower).
+    await tester.scrollUntilVisible(
+      drawn('Second line of the ruled heading'),
+      200.0,
+      scrollable: find
+          .descendant(of: preview, matching: find.byType(Scrollable))
+          .first,
+    );
+    await tester.pumpAndSettle();
+    final MarkdownThemeData theme = tester.widget<MarkdownView>(preview).theme!;
+    expect(
+      tester.getTopLeft(drawn('First line of the ruled heading')).dy -
+          tester
+              .getBottomLeft(
+                drawn('The next heading has one rule, below its second line.'),
+              )
+              .dy,
+      moreOrLessEquals(
+        theme.blockSpacing + theme.blockMetrics.majorHeadingTopPadding,
+        epsilon: 1.0,
+      ),
+    );
+
     // Mutation: build the paragraph a footnote ends in with the context of its
     // column in place of the one its inherited context resolves to (red: the
     // heading's second line is body text). The arrow is the back-link that
