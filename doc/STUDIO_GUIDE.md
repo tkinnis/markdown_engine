@@ -20,7 +20,8 @@ flowchart LR
 | Module | Role |
 | :--- | :--- |
 | `studio/lib/main.dart` | Root `MarkdownStudioApp` coordinating presets, `MarkdownBuiltInRenderers.warmUp()`, Light/Dark themes, `MarkdownController` telemetry, streaming playback, CLI launch flags, and link banners. |
-| `studio/lib/studio_presets.dart` | Defines `StudioPresetId` and the eight `studioPresets` entries. |
+| `studio/lib/studio_presets.dart` | Defines `StudioPresetId` and the ten `studioPresets` entries. |
+| `studio/lib/background_preview.dart` | `BackgroundPreview`: the preview of a preset with `readsInBackground`, read through a `MarkdownDocumentReader`. |
 | `studio/lib/studio_streaming_pane.dart` | Implements `StudioStreamingPane` with Play, Pause, Step, Finish, and Reset controls, chunk speed slider (`20..400 ms`), `settledBlockCount`, and parse microsecond telemetry. |
 | `studio/lib/studio_outline_panel.dart` | Implements `StudioOutlinePanel`, following `MarkdownController.readingPlaceNotifier` without scroll-frame rebuilds and jumping to headings via `controller.scrollToAnchor`. |
 | `studio/lib/studio_builders.dart` | Supplies `buildStudioDelegates` (built-in math and Mermaid rendering plus syntax-highlighted code blocks) and memoized `auditDocumentLinks` metrics. |
@@ -33,7 +34,7 @@ flowchart LR
 
 `MarkdownStudioApp.fromArgs` accepts optional command-line launch flags when running `studio`:
 
-* `--preset=<id>`: Select an initial preset (`showcase`, `comprehensiveGuide`, `kitchenSink`, `alertsAndHtml`, `security`, `stress500`, `githubFile`, or `githubComment`, matched case-insensitively).
+* `--preset=<id>`: Select an initial preset (`showcase`, `comprehensiveGuide`, `kitchenSink`, `alertsAndHtml`, `security`, `stress500`, `githubFile`, `githubComment`, `htmlRoundBlocks`, or `longTightList`, matched case-insensitively).
 * `--dark`: Start the workbench in dark mode.
 * `--streaming`: Start in LLM Streaming Simulator mode.
 * `--stream-finish`: Apply all streaming chunks immediately on startup.
@@ -45,7 +46,7 @@ flowchart LR
 
 ## 2. Key Interactive Workflows
 
-* **Preset Sample Selector**: Switch between eight built-in sample documents targeting parser features, security rules, and sliver virtualization:
+* **Preset Sample Selector**: Switch between ten built-in sample documents targeting parser features, security rules, and sliver virtualization:
 
 | Preset Label | `--preset` ID | Scope |
 | :--- | :--- | :--- |
@@ -57,6 +58,8 @@ flowchart LR
 | **500-Section Virtualization Stress** | `stress500` | 1,500+ top-level blocks rendered lazily via `SliverMarkdownDocument`. |
 | **GitHub File Rendering** | `githubFile` | `MarkdownOptions.github()`: gemoji, alerts, footnotes, math, `<details>`, and literal highlight and smart punctuation. |
 | **GitHub Comment Rendering** | `githubComment` | `MarkdownOptions.githubComment()`: hard line breaks, no heading anchors, and literal leading frontmatter. |
+| **HTML Round Blocks (Background Parse)** | `htmlRoundBlocks` | HTML link, heading and bold elements that each hold several blocks, in a document `MarkdownDocumentReader` parses in a background isolate. |
+| **Long Tight List** | `longTightList` | 20,000 list items with no blank line between them. |
 
 * **Zero-Reparse Theme Toggle**: Flip Light and Dark modes while watching the `Parses: <controller.parseCount>` chip stay constant to confirm zero redundant AST reparses.
 * **LLM Streaming Simulator**: Toggle **Streaming Mode** to step or play chunks (`20..400 ms/chunk`) through `MarkdownView.streaming`, observing `settledBlockCount` grow while per-chunk latency stays low.

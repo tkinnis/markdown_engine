@@ -28,6 +28,13 @@ enum StudioPresetId {
   /// GitHub comment rendering: `MarkdownOptions.githubComment()` with hard
   /// line breaks and literal frontmatter.
   githubComment,
+
+  /// HTML links, headings and bold round several blocks, parsed in a
+  /// background isolate.
+  htmlRoundBlocks,
+
+  /// A list of 20,000 items with no blank line between them.
+  longTightList,
 }
 
 /// Immutable preset document configuration for the Studio workbench.
@@ -40,6 +47,7 @@ final class StudioPreset {
     required this.options,
     this.sourceBuilder = _emptySource,
     this.assetPath,
+    this.readsInBackground = false,
   });
 
   /// Stable identifier for this preset.
@@ -59,6 +67,11 @@ final class StudioPreset {
 
   /// Optional bundled Flutter asset path for asynchronously loaded presets.
   final String? assetPath;
+
+  /// Whether the preview reads this preset through a
+  /// [MarkdownDocumentReader], which parses a document of its size in a
+  /// background isolate, instead of parsing it in place.
+  final bool readsInBackground;
 
   /// Lazily materialized synchronous Markdown source text for this preset.
   String get source => sourceBuilder();
@@ -153,6 +166,21 @@ final List<StudioPreset> studioPresets = <StudioPreset>[
     options: _githubCommentOptions,
     sourceBuilder: _githubCommentSource,
   ),
+  StudioPreset(
+    id: StudioPresetId.htmlRoundBlocks,
+    label: 'HTML Round Blocks (Background Parse)',
+    description: 'An HTML link, heading and bold element each round several blocks, parsed in a background isolate by MarkdownDocumentReader.',
+    options: _githubFileOptions,
+    sourceBuilder: _htmlRoundBlocksSource,
+    readsInBackground: true,
+  ),
+  StudioPreset(
+    id: StudioPresetId.longTightList,
+    label: 'Long Tight List',
+    description: '20,000 list items with no blank line between them.',
+    options: _showcaseOptions,
+    sourceBuilder: _longTightListSource,
+  ),
 ];
 
 /// Resolves a [StudioPreset] by its [StudioPresetId].
@@ -223,6 +251,86 @@ render as hard breaks. :sparkles:
 > [!NOTE]
 > Alerts, $x^2$ math and <kbd>Ctrl</kbd> work in comments.
 ''';
+
+/// The HTML elements that hold several blocks, then text that brings the
+/// document past [MarkdownDocumentReader.defaultSyncThreshold].
+String _htmlRoundBlocksSource() {
+  final StringBuffer out = StringBuffer(_htmlRoundBlocksMarkdown);
+  for (int i = 1; i <= 40; i++) {
+    out.writeln(
+      '\nParagraph $i of the text that makes this document long enough for a '
+      'background parse. It is body text, not a link and not bold.',
+    );
+  }
+  return out.toString();
+}
+
+const String _htmlRoundBlocksMarkdown = '''
+<h1 align="center">
+
+First line of the heading
+
+Second line of the heading
+
+</h1>
+
+Both lines above are the heading's.
+
+<a href="https://dart.dev">
+
+First paragraph of the link
+
+Second paragraph of the link
+
+</a>
+
+Both paragraphs above are one link: click either one.
+
+<div><a href="https://dart.dev"><p>A link written on one line</p><p>Its second paragraph</p></a></div>
+
+<b>
+
+First bold paragraph
+
+- A bold list item
+
+</b>
+
+> <a href="https://dart.dev">
+>
+> First paragraph of the quoted link
+>
+> Second paragraph of the quoted link
+>
+> </a>
+
+- <h3>
+
+  First line of the item's heading
+
+  Second line of the item's heading
+
+  </h3>
+
+A footnote holds a link of two paragraphs[^link].
+
+[^link]:
+    <a href="https://dart.dev">
+
+    First paragraph of the footnote's link
+
+    Second paragraph of the footnote's link
+
+    </a>
+''';
+
+String? _cachedLongTightList;
+
+String _longTightListSource() => _cachedLongTightList ??= <String>[
+  '# Long Tight List\n',
+  for (int i = 1; i <= 20000; i++) '- Item $i',
+  '',
+].join('\n');
 
 String? _cachedStress500;
 

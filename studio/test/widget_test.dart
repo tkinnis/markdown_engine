@@ -40,6 +40,7 @@ Future<void> _pumpUntilFound(
 
 void main() {
   _githubPresetTests();
+  _largeDocumentPresetTests();
   testWidgets(
     'Studio app renders custom initialSource and updates live MarkdownView',
     (WidgetTester tester) async {
@@ -1397,4 +1398,82 @@ void _githubPresetTests() {
       }
     });
   }
+}
+
+/// The presets that show a long document drawn right: what an HTML element
+/// gives several blocks after a background parse, and a list of many items.
+void _largeDocumentPresetTests() {
+  testWidgets('the HTML round blocks preset draws what its source gives after '
+      'a background parse', (WidgetTester tester) async {
+    _setDesktopViewport(tester);
+    await tester.runAsync(MarkdownBuiltInRenderers.warmUp);
+    addTearDown(() async {
+      MarkdownBuiltInRenderers.clearCaches();
+      await MarkdownBuiltInRenderers.dispose();
+    });
+    final StudioPreset preset = studioPresetById(
+      StudioPresetId.htmlRoundBlocks,
+    );
+    expect(preset.readsInBackground, isTrue);
+    expect(
+      preset.source.length,
+      greaterThan(MarkdownDocumentReader.defaultSyncThreshold),
+    );
+    await tester.pumpWidget(
+      MarkdownStudioApp.fromArgs(const <String>['--preset=htmlRoundBlocks']),
+    );
+    final Finder preview = find.byType(MarkdownView);
+    Finder drawn(String text) =>
+        find.descendant(of: preview, matching: find.text(text));
+    await _pumpUntilFound(tester, drawn('Second paragraph of the link'));
+    expect(
+      tester.widget<MarkdownView>(preview).document!.toHtml(),
+      const MarkdownEngine()
+          .parse(preset.source, options: preset.options)
+          .toHtml(),
+    );
+
+    // Mutation: lose the blocks' inherited context between the isolates
+    // (red: the second line is body text, and the second paragraph of the
+    // link takes no tap).
+    expect(
+      tester.getSize(drawn('Second line of the heading')).height,
+      greaterThan(
+        tester.getSize(drawn("Both lines above are the heading's.")).height,
+      ),
+    );
+    await tester.tapAt(
+      tester.getTopLeft(drawn('Second paragraph of the link')) +
+          const Offset(4.0, 8.0),
+    );
+    await tester.pumpAndSettle();
+    expect(find.textContaining('https://dart.dev'), findsWidgets);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('the long tight list preset draws its items', (
+    WidgetTester tester,
+  ) async {
+    _setDesktopViewport(tester);
+    final StudioPreset preset = studioPresetById(StudioPresetId.longTightList);
+    final MarkdownDocument document = const MarkdownEngine().parse(
+      preset.source,
+      options: preset.options,
+    );
+    final ListNode list = document.blocks.whereType<ListNode>().single;
+    expect(list.items, hasLength(20000));
+    expect(list.tight, isTrue);
+    await tester.pumpWidget(
+      MarkdownStudioApp.fromArgs(const <String>['--preset=longTightList']),
+    );
+    await tester.pumpAndSettle();
+    expect(
+      find.descendant(
+        of: find.byType(MarkdownView),
+        matching: find.text('Item 1'),
+      ),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
 }

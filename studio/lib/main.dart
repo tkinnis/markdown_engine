@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
 
+import 'background_preview.dart';
 import 'studio_builders.dart';
 import 'studio_inspector.dart';
 import 'studio_outline_panel.dart';
@@ -1239,6 +1240,17 @@ final class _MarkdownStudioAppState extends State<MarkdownStudioApp> {
                     valueListenable: _editorTextNotifier,
                     builder:
                         (BuildContext context, String source, Widget? child) {
+                          if (studioPresetById(_selectedPresetId)
+                              .readsInBackground) {
+                            return BackgroundPreview(
+                              source: source,
+                              options: _activeOptions,
+                              controller: _markdownController,
+                              scrollController: _previewScrollController,
+                              theme: markdownTheme,
+                              delegates: delegates,
+                            );
+                          }
                           return MarkdownView(
                             source,
                             options: _activeOptions,
