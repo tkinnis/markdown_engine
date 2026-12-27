@@ -2405,6 +2405,9 @@ Widget _wrapHtmlInheritedBlock({
 /// wrappers, [node]'s anchors on its first row and what [node] draws below
 /// its children on its last, its notices ([MarkdownRowSlice.notices])
 /// included.
+///
+/// [trailingBackLinks] are the back-links of the footnote definition that
+/// [node], a paragraph, ends.
 Widget buildMarkdownBlockWidget(
   BuildContext context,
   MarkdownBlockNode node,
@@ -2414,7 +2417,9 @@ Widget buildMarkdownBlockWidget(
   bool suppressHeadingDivider = false,
   bool suppressHeadingTopPadding = false,
   MarkdownRowSlice? slice,
+  FootnoteBackLinkRun? trailingBackLinks,
 }) {
+  assert(trailingBackLinks == null || node is ParagraphNode);
   if (slice != null && node is ListNode) {
     return buildMarkdownListItemRow(
       context,
@@ -2478,7 +2483,12 @@ Widget buildMarkdownBlockWidget(
         suppressTopPadding: suppressHeadingTopPadding,
       );
     case ParagraphNode():
-      built = _buildParagraph(context, node, childRenderContext);
+      built = _buildParagraph(
+        context,
+        node,
+        childRenderContext,
+        backLinks: trailingBackLinks,
+      );
     case CodeBlockNode():
       built = _buildCodeBlock(context, node, childRenderContext);
     case BlockQuoteNode():
@@ -3006,6 +3016,7 @@ final class VisibleBlocks {
     this.blocks, {
     required this.showFrontmatter,
     this.fallbackOptions,
+    this.lastDraws = false,
   });
 
   /// Sibling blocks read by this instance.
@@ -3017,12 +3028,19 @@ final class VisibleBlocks {
   /// Optional document options used when evaluating candidate blocks.
   final MarkdownOptions? fallbackOptions;
 
+  /// Whether the last block draws content whatever it holds, as one that a
+  /// footnote definition's back-links follow in its text run does.
+  final bool lastDraws;
+
   Map<int, bool>? _checkedCandidates;
   int? _firstVisibleIndex;
   int? _lastVisibleIndex;
 
   /// Whether the block at [index] renders no visible content.
   bool isEmptyAt(int index) {
+    if (lastDraws && index == blocks.length - 1) {
+      return false;
+    }
     final Map<int, bool>? checked = _checkedCandidates;
     if (checked != null && checked.containsKey(index)) {
       return checked[index]!;
@@ -4945,9 +4963,10 @@ bool _columnBuildsSoleChildAlone({
 /// footnote inline group of [blocks] ([_footnoteInlineGroupsOf]) is one
 /// child of the column, built by [_buildFootnoteInlineGroup], with the gap
 /// after its last block below it. [trailingBackLinks] are the definition's
-/// back-links, which follow the group that ends [blocks] in its text run;
-/// the caller passes them only when [blocks] ends in a bullet list that
-/// joins a group ([_joinsFootnoteInlineGroupAsList]).
+/// back-links, which follow the paragraph or the group that ends [blocks] in
+/// its text run; the caller passes them only when [blocks] ends in a
+/// paragraph or in a bullet list that joins a group
+/// ([_joinsFootnoteInlineGroupAsList]).
 Widget _buildBlockColumn(
   BuildContext context,
   List<MarkdownBlockNode> blocks,
@@ -4976,6 +4995,10 @@ Widget _buildBlockColumn(
     return const SizedBox.shrink();
   }
   assert(visibleBlocks == null || identical(visibleBlocks.blocks, blocks));
+  assert(
+    trailingBackLinks == null || visibleBlocks == null,
+    'The back-links make the last block draw, which the column reads itself.',
+  );
   // The emptiness reader of a column of two or more blocks, which never
   // builds its one block alone.
   final VisibleBlocks? visible = blocks.length > 1
@@ -4984,6 +5007,7 @@ Widget _buildBlockColumn(
               blocks,
               showFrontmatter: false,
               fallbackOptions: fallbackOptions ?? renderContext.documentOptions,
+              lastDraws: trailingBackLinks != null,
             )
       : visibleBlocks;
 
@@ -5025,8 +5049,10 @@ Widget _buildBlockColumn(
       : null;
   assert(
     trailingBackLinks == null ||
+        blocks.last is ParagraphNode ||
         (inlineGroups != null && inlineGroups.last.end == blocks.length - 1),
-    'The back-links join only a footnote inline group that ends the column.',
+    'The back-links join only a paragraph or a footnote inline group that '
+    'ends the column.',
   );
   if (inlineGroups != null &&
       linkRuns == null &&
@@ -5105,10 +5131,22 @@ Widget _buildBlockColumn(
             )
           : part;
     }
+    final FootnoteBackLinkRun? backLinks = index == blocks.length - 1
+        ? trailingBackLinks
+        : null;
     final Object? effectiveFacts =
-        !suppressDivider && !suppressTopPadding && extraTopPadding == 0.0
+        !suppressDivider &&
+            !suppressTopPadding &&
+            extraTopPadding == 0.0 &&
+            backLinks == null
         ? reuseFacts
-        : (reuseFacts, suppressDivider, suppressTopPadding, extraTopPadding);
+        : (
+            reuseFacts,
+            suppressDivider,
+            suppressTopPadding,
+            extraTopPadding,
+            backLinks?.drawnFacts,
+          );
     return _buildNestedBlock(
       childContext,
       block,
@@ -5129,6 +5167,7 @@ Widget _buildBlockColumn(
                 childContext,
                 suppressHeadingDivider: suppressDivider,
                 suppressHeadingTopPadding: suppressTopPadding,
+                trailingBackLinks: backLinks,
               );
         return extraTopPadding > 0.0
             ? MarkdownFlowPadding(
@@ -5955,11 +5994,17 @@ Object? _selectionTokenOf(
   MarkdownBlockRenderContext renderContext,
 ) => renderContext.streamIdentity == null ? node.contentIdentity : null;
 
+/// Builds [node], with [backLinks], the back-links of the footnote definition
+/// it ends, after its text in the same run.
+///
+/// An image alone in its paragraph is a widget of its own, unless back-links
+/// follow it on its line.
 Widget _buildParagraph(
   BuildContext context,
   ParagraphNode node,
-  MarkdownBlockRenderContext renderContext,
-) {
+  MarkdownBlockRenderContext renderContext, {
+  FootnoteBackLinkRun? backLinks,
+}) {
   final MarkdownThemeData theme = renderContext.theme;
   final int? headingLevel = renderContext.inheritedHeadingLevel;
   final TextStyle baseStyle = headingLevel != null
@@ -5968,7 +6013,7 @@ Widget _buildParagraph(
   final TextStyle? effectiveStyleOverride = headingLevel != null
       ? null
       : renderContext.resolvedBodyStyle;
-  if (node.children.length == 1) {
+  if (backLinks == null && node.children.length == 1) {
     final MarkdownInlineNode single = node.children.first;
     final String? singleAlign = switch (single) {
       ImageNode(:final String? align) => align,
@@ -6059,6 +6104,7 @@ Widget _buildParagraph(
     onRequestLoadRemoteImages: renderContext.onRequestLoadRemoteImages,
     environment: renderContext.environment,
     effectiveStyleOverride: effectiveStyleOverride,
+    backLinkRun: backLinks,
     positionSpan: renderContext.inlinePositionSpan,
     resolveHtml: renderContext.resolveHtml,
     lowercaseAuthorIds: renderContext.lowercaseAuthorIds,
@@ -9024,68 +9070,18 @@ Widget _buildFootnoteDefinition(
   final Widget bodyContent;
   switch (footnoteBackrefPlacement(node)) {
     case FootnoteBackrefPlacement.joinLastParagraph:
-      final ParagraphNode lastBlock = node.children.last as ParagraphNode;
-      final Widget trailingParagraph = _wrapNestedBlockScope(
+      bodyContent = _buildBlockColumn(
+        context,
+        node.children,
         noteContext,
-        lastBlock,
-        buildFastOrRichInlineText(
-          context,
-          mayReceiveFloats: noteContext.mayReceiveFloats,
-          nodes: lastBlock.children,
-          baseStyle: noteTheme.bodyTextStyle(),
-          theme: noteTheme,
-          delegates: noteContext.delegates,
-          urlPolicy: noteContext.urlPolicy,
-          controller: noteContext.controller,
-          textAlign: noteContext.textAlign,
-          remoteImagesApproved: noteContext.remoteImagesApproved,
-          onRequestLoadRemoteImages: noteContext.onRequestLoadRemoteImages,
-          environment: noteContext.environment,
-          backLinkRun: backLinkRun(
-            leadingSpace: footnoteBackrefLeadingSpace(
-              node,
-              resolveHtml: noteContext.resolveHtml,
-              softBreakAsHardBreak: noteContext.softBreakAsHardBreak,
-            ),
+        trailingBackLinks: backLinkRun(
+          leadingSpace: footnoteBackrefLeadingSpace(
+            node,
+            resolveHtml: noteContext.resolveHtml,
+            softBreakAsHardBreak: noteContext.softBreakAsHardBreak,
           ),
-          positionSpan: noteContext.inlinePositionSpan,
-          resolveHtml: noteContext.resolveHtml,
-          lowercaseAuthorIds: noteContext.lowercaseAuthorIds,
-          softBreakAsHardBreak: noteContext.softBreakAsHardBreak,
-          insideBlockLinkTarget: noteContext.enclosingBlockLink != null,
-          selectionToken: _selectionTokenOf(lastBlock, noteContext),
         ),
       );
-      if (node.children.length == 1) {
-        bodyContent = trailingParagraph;
-      } else {
-        final List<MarkdownBlockNode> leadingBlocks = node.children.sublist(
-          0,
-          node.children.length - 1,
-        );
-        final bool hasVisibleLeading = VisibleBlocks(
-          leadingBlocks,
-          showFrontmatter: false,
-          fallbackOptions: noteContext.documentOptions,
-        ).anyVisible();
-        bodyContent = FirstChildBaselineColumn(
-          crossAxisAlignment: CrossAxisAlignment.stretch,
-          mainAxisSize: MainAxisSize.min,
-          mayReceiveFloats: noteContext.mayReceiveFloats,
-          children: <Widget>[
-            if (hasVisibleLeading)
-              MarkdownFlowPadding(
-                padding: EdgeInsets.only(
-                  bottom: noteTheme.blockSpacing * bm.nestedBlockSpacingFactor,
-                ),
-                child: _buildBlockColumn(context, leadingBlocks, noteContext),
-              )
-            else
-              _buildBlockColumn(context, leadingBlocks, noteContext),
-            trailingParagraph,
-          ],
-        );
-      }
     case FootnoteBackrefPlacement.afterLastBlock
         when _joinsFootnoteInlineGroupAsList(node.children.last):
       // The last block is a bullet list drawn as an inline block: the

@@ -228,12 +228,7 @@ void main() {
       );
     }
 
-    for (final String text in <String>[
-      'First',
-      // The paragraph that ends a footnote is drawn with the footnote's
-      // back links, as body text under a heading too.
-      if (name != 'a heading in a footnote') 'Second',
-    ]) {
+    for (final String text in <String>['First', 'Second']) {
       final (RenderBox box, TextStyle style) = _drawing(tester, text);
       if (name.contains('link')) {
         await expectTapFollows(

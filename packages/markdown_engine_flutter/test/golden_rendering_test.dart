@@ -335,6 +335,51 @@ $$
 Plain text after them.
 ''';
 
+const String _wrappedFootnoteBlocksGoldenMarkdown = r'''
+Notes that end in a heading[^heading][^heading], a link[^link], a bold element[^bold], centred text[^centre] and plain text[^plain].
+
+[^heading]:
+    <h3>
+
+    First line of the note's heading
+
+    Second line of the note's heading
+
+    </h3>
+
+[^link]:
+    <a href="https://example.com">
+
+    First paragraph of the note's link
+
+    Second paragraph of the note's link
+
+    </a>
+
+[^bold]:
+    <b>
+
+    First bold paragraph of the note
+
+    Second bold paragraph of the note
+
+    </b>
+
+[^centre]:
+    <div align="center">
+
+    First centred paragraph
+
+    Second centred paragraph
+
+    </div>
+
+[^plain]:
+    First plain paragraph
+
+    Second plain paragraph
+''';
+
 const String _kitchenSinkGoldenMarkdown = r'''
 ---
 title: Kitchen Sink Parity Suite
@@ -1502,6 +1547,34 @@ void main() {
           find.byKey(const Key('golden-root')),
           'goldens/$name.png',
           precisionTolerance: Platform.isMacOS ? 0.0002 : 0.06,
+        );
+      });
+    }
+  });
+
+  // HTML elements round the paragraphs of a footnote, the last of which the
+  // back-links follow.
+  //
+  // Mutation that must redden these goldens: build that last paragraph with
+  // the context of its column in place of the one its inherited context
+  // resolves to (the heading's second line is body text).
+  group('HTML elements round the paragraphs of a footnote', () {
+    for (final bool isDark in <bool>[false, true]) {
+      final String name =
+          'html_round_footnote_blocks_${isDark ? 'dark' : 'light'}';
+      testWidgets(name, (WidgetTester tester) async {
+        addTearDown(MarkdownBuiltInRenderers.clearCaches);
+        addTearDown(MarkdownBuiltInRenderers.dispose);
+        await _pumpGoldenDocument(
+          tester,
+          markdown: _wrappedFootnoteBlocksGoldenMarkdown,
+          viewportSize: const Size(560.0, 520.0),
+          isDark: isDark,
+          options: const MarkdownOptions.github(),
+        );
+        await _expectGolden(
+          find.byKey(const Key('golden-root')),
+          'goldens/$name.png',
         );
       });
     }

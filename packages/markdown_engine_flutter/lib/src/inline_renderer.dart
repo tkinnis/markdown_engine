@@ -1841,6 +1841,10 @@ final class FootnoteBackLinkRun {
 
   /// Navigates to the reference of the given 1-based occurrence.
   final void Function(int occurrence) onNavigate;
+
+  /// What the run draws and reads, apart from [onNavigate], whose target the
+  /// label and the render context around the run give.
+  Object get drawnFacts => (label, index, count, leadingSpace);
 }
 
 /// One atomic inline block of a run: a bullet list of a footnote inline

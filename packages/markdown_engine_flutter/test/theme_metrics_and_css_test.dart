@@ -13,7 +13,6 @@ import 'package:markdown_engine_flutter/src/design_values.dart';
 import 'package:markdown_engine_flutter/src/fast_text.dart'
     show FastMarkdownText;
 import 'package:markdown_engine_flutter/src/float_flow.dart' show FloatBox;
-import 'package:markdown_engine_flutter/src/flow_padding.dart';
 import 'package:markdown_engine_flutter/src/streaming_canvas.dart'
     show MarkdownStreamingCanvasLeaf, RenderMarkdownStreamingCanvas;
 import 'package:markdown_engine_flutter/src/table_span_layout.dart'
@@ -2758,7 +2757,7 @@ void main() {
       'look-footnote-section-muted-gutter applies footnoteForeground, gutter width, TextAlign.end, and nested spacing',
       (WidgetTester tester) async {
         // Mutation that must fail this test: keeping width: 24.0, ignoring
-        // footnoteForeground, or hardcoding 0.75 in _buildFootnoteDefinition.
+        // footnoteForeground, or hardcoding 0.75 in _ColumnFacts.
         final String fixture = _readGithubFixture(
           'look-footnote-section-muted-gutter.md',
         );
@@ -2808,18 +2807,15 @@ void main() {
               w is FastMarkdownText &&
               w.plainText.contains('Second footnote note text.'),
         );
-        final MarkdownFlowPadding leadingPad = tester
-            .widget<MarkdownFlowPadding>(
-              find
-                  .ancestor(
-                    of: firstParaInNote2,
-                    matching: find.byType(MarkdownFlowPadding),
-                  )
-                  .first,
-            );
+        final Finder secondParaInNote2 = find.byWidgetPredicate(
+          (Widget w) =>
+              w is RichText &&
+              w.text.toPlainText().contains('Second paragraph in note 2.'),
+        );
         expect(
-          leadingPad.padding,
-          EdgeInsets.only(bottom: theme.blockSpacing * 1.5),
+          tester.getRect(secondParaInNote2).top -
+              tester.getRect(firstParaInNote2).bottom,
+          moreOrLessEquals(theme.blockSpacing * 1.5),
         );
       },
     );

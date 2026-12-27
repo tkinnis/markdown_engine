@@ -376,7 +376,7 @@ void main() {
               'Figure caption': 1,
               'Div centered': 1,
               'Definition two': 3,
-              'First note paragraph': 2,
+              'First note paragraph': 1,
             },
           ),
           (
@@ -393,7 +393,7 @@ void main() {
               'Div centered': 1,
               'Definition body': 3,
               'Split cell': 1,
-              'First note paragraph': 2,
+              'First note paragraph': 1,
             },
           ),
         ]) {
