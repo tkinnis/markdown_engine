@@ -227,6 +227,22 @@ void main() {
     });
   }
 
+  // Mutations: draw the rule of a heading that leads a group in
+  // `_buildHeading` (red: two rules), or space such a heading as any other in
+  // `topLevelBlockBottomSpacing` (red: the block of a heading
+  // with no text of its own stands lower than in an `<h1>` on one line).
+  testWidgets('a Markdown heading that holds an HTML block at the top level '
+      'draws one rule, below the block', (WidgetTester tester) async {
+    await _pump(tester, _parse('Before\n\n# Lead <div>First</div>\n'));
+    await _expectOneRuleBelow(tester, 'First');
+
+    await _pump(tester, _parse('Before\n\n<h1><div>First</div></h1>\n'));
+    final double inOneBlock = _line(tester, 'First').top;
+    await _pump(tester, _parse('Before\n\n# <div>First</div>\n'));
+    await _expectOneRuleBelow(tester, 'First');
+    expect(_line(tester, 'First').top, moreOrLessEquals(inOneBlock));
+  });
+
   // Mutation: count the opening tag's block as the item's first line in
   // `_ColumnFacts._drawsNoLineBeforeHeadingAt` (red: the bullet stands above
   // the heading's first line).

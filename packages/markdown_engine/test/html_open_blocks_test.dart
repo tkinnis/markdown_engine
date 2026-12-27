@@ -8,6 +8,7 @@ import 'package:markdown_engine/src/ast.dart'
     show
         AlignedBlockScope,
         HtmlInheritedContext,
+        childBlockListsOf,
         htmlInheritedContextOf,
         isAnonymousParagraph,
         isEmptyParagraphNode,
@@ -304,13 +305,14 @@ void main() {
       expect(_plain(item.last), 'i');
     });
 
-    // Mutations: leave the lead unmarked in `_foldHeading` (red: the pound
-    // sign heading), or in the heading branch of `_appendBlockElement` (red:
+    // Mutations: leave the lead unmarked in `_foldHeading` (red: the heading
+    // written with a pound sign inside a `<div>`), or in the heading branch of `_appendBlockElement` (red:
     // the others). Mark a heading no block follows (red: the empty ones).
     test('a heading that later blocks of its element follow records that it '
         'leads their group', () {
       final Map<String, bool> cases = <String, bool>{
         '# Head <table><tr><td>x</td></tr></table>\n': true,
+        '<div>\n\n# Head <div>x</div>\n\n</div>\n': true,
         '<h2>\n\nFirst\n\nSecond\n\n</h2>\n': true,
         '<h2>\n\nFirst': true,
         '<h2>Lead\n\nSecond\n\n</h2>\n': true,
@@ -321,15 +323,27 @@ void main() {
         '# Plain\n\nAfter\n': false,
       };
       cases.forEach((String source, bool leads) {
-        final MarkdownBlockNode first = _engine
+        MarkdownBlockNode first = _engine
             .parse(source, options: const MarkdownOptions.github())
             .blocks
             .first;
-        final HeadingNode heading =
-            (first is HtmlBlockNode ? first.resolvedBlocks.first : first)
-                as HeadingNode;
-        expect(leadsHeadingGroup(heading), leads, reason: source);
+        while (first is! HeadingNode) {
+          first = childBlockListsOf(first).first.first;
+        }
+        expect(leadsHeadingGroup(first), leads, reason: source);
       });
+    });
+
+    // Mutation: leave the mark out of `HtmlInheritedContext`'s equality.
+    test('a heading that leads a group differs from one that does not', () {
+      expect(
+        const HtmlInheritedContext(leadsHeadingGroup: true),
+        isNot(const HtmlInheritedContext()),
+      );
+      expect(
+        const HtmlInheritedContext(leadsHeadingGroup: true).isEmpty,
+        isFalse,
+      );
     });
 
     test('a caption in a heading counts toward the group slug', () {
