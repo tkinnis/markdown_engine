@@ -7689,19 +7689,18 @@ final class _HtmlAstBuilder {
     );
   }
 
-  /// [node] under the active wrapper chain when the fold rebuilt it from
-  /// [block], or [block] itself.
+  /// [node], which the fold made from the Markdown container [block], under
+  /// the active wrapper chain and heading level.
+  ///
+  /// [node] is [block] itself when none of its children changed, as when it
+  /// holds nothing: it then stands here as a leaf does ([_foldLeaf]), so the
+  /// context a container holds depends on where it stands and not on whether
+  /// the fold rebuilt it.
   @useResult
-  T _withFoldContext<T extends MarkdownBlockNode>(
-    T node,
+  MarkdownBlockNode _withFoldContext(
+    MarkdownBlockNode node,
     MarkdownBlockNode block,
-  ) {
-    if (identical(node, block)) {
-      (_foldOriginals ??= Set<MarkdownBlockNode>.identity()).add(node);
-      return node;
-    }
-    return _withActiveContext(node);
-  }
+  ) => identical(node, block) ? _foldLeaf(block) : _withActiveContext(node);
 
   /// The children [elem], a block quote's or alert's element, maps to after
   /// the children [quote] held before the run (rule 1).
@@ -8113,7 +8112,7 @@ final class _HtmlAstBuilder {
             items: freezeFreshList<ListItemNode>(items),
             span: _foldSpanOf(list, elem),
           );
-    return _withFoldContext(node, list);
+    return _withFoldContext(node, list) as ListNode;
   }
 
   /// The paragraph an open paragraph's element [elem] maps to (rule 3): the

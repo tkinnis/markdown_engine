@@ -214,4 +214,30 @@ void main() {
       );
     });
   });
+
+  group('A container with nothing in it holds the context it stands in', () {
+    // Mutation: in `_withFoldContext`, answer `block` where the fold changed
+    // none of its children.
+    for (final String empty in <String>['-', '>', '> -', '- -', '1.\n2.']) {
+      test('in a heading, $empty', () {
+        final MarkdownDocument edited = _expectEdits(
+          '<h2a>\n\n$empty\n\no',
+          <_Edit>[_edit(3, 1, '')],
+          _options(),
+        );
+        expect(htmlInheritedContextOf(edited.blocks[1])?.headingLevel, 2);
+      });
+      test('in an inline element, $empty', () {
+        final MarkdownDocument edited = _expectEdits(
+          '<ix>\n\n$empty\n\no',
+          <_Edit>[_edit(2, 1, '')],
+          _options(),
+        );
+        expect(
+          htmlInheritedContextOf(edited.blocks[0])?.wrappers.single.tagName,
+          'i',
+        );
+      });
+    }
+  });
 }
