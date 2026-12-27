@@ -193,7 +193,7 @@ void main() {
         // Mutations: give the heading that opens the group the gap of any
         // heading in `blockGap` (red: "First" stands lower than in the
         // aligned form at every level), or only at some levels in
-        // `opensHeadingOf` (red: the others).
+        // `endsInHeadingOpening` (red: the others).
         for (final String tag in _tags) {
           testWidgets('<$tag> takes the space of the aligned form, $view', (
             WidgetTester tester,
@@ -232,9 +232,8 @@ void main() {
       }
     });
 
-    // Mutation: mark every HTML heading, not only one that blocks follow, and
-    // ask nothing of the next block in `opensHeadingOf` (red: "Body" stands
-    // higher).
+    // Mutation: mark every HTML heading, not only one that blocks follow (red:
+    // "Body" stands higher).
     testWidgets('an empty <h3> ${place.key} keeps its space', (
       WidgetTester tester,
     ) async {
@@ -340,7 +339,7 @@ void main() {
     });
   }
 
-  // Mutation: limit `opensHeadingOf` to the levels that draw a rule (red).
+  // Mutation: limit `endsInHeadingOpening` to the levels that draw a rule (red).
   testWidgets('a streamed <h3> stands where the aligned form does before its '
       'end tag', (WidgetTester tester) async {
     await _pump(
@@ -401,17 +400,44 @@ void main() {
   });
 
   // Mutation: leave out `inlinesDrawLine` in `isLinelessLeadHeadingAt` (red:
-  // the space above the heading goes between its two lines).
-  testWidgets('a heading with text of its own keeps the space above it in a '
-      'column', (WidgetTester tester) async {
-    await _pump(
-      tester,
-      _parse(_quoted('<p>x</p>\n<h2>Lead</h2>\n<p>First</p>')),
-    );
-    final double lead = _line(tester, 'Lead').top;
-    final double first = _line(tester, 'First').top;
-    await _pump(tester, _parse(_quoted('<p>x</p>\n<h2>Lead<p>First</p></h2>')));
-    expect(_line(tester, 'Lead').top, moreOrLessEquals(lead));
+  // the space above a heading stands between "Lead" and "First").
+  testWidgets('a heading with text of its own has the same gap below it in one '
+      'HTML block and before a Markdown paragraph', (
+    WidgetTester tester,
+  ) async {
+    double gap() => _line(tester, 'First').top - _line(tester, 'Lead').bottom;
+    await _pump(tester, _parse(_plain('<h2>Lead\n\nFirst\n\n</h2>')));
+    final double apart = gap();
+    await _pump(tester, _parse(_plain('<h2>Lead<p>First</p></h2>')));
+    expect(gap(), moreOrLessEquals(apart));
+  });
+
+  // Mutation: give the opening of a heading the gap of any heading when the
+  // next block does not record the heading's level (red: a list or quote that
+  // holds nothing records none).
+  for (final String first in <String>['-', '>']) {
+    testWidgets('a heading that starts with an empty "$first" takes the space '
+        'of the aligned form', (WidgetTester tester) async {
+      String source(String attributes) =>
+          _quoted('<h3$attributes>\n\n$first\n\nFirst\n\n</h3>');
+      await _pump(tester, _parse(source(' align="left"')));
+      final double aligned = _line(tester, 'First').top;
+      await _pump(tester, _parse(source('')));
+      expect(_line(tester, 'First').top, moreOrLessEquals(aligned));
+    });
+  }
+
+  // Mutation: let a heading lead a group in which no later block draws (red:
+  // "After" stands one gap higher and the rule is gone).
+  testWidgets('a heading round nothing but an empty paragraph is an empty '
+      'heading', (WidgetTester tester) async {
+    await _pump(tester, _parse(_plain('<h2></h2>')));
+    final double after = _line(tester, 'After').top;
+    final List<double> rules = await _rules(tester);
+    expect(rules, hasLength(1));
+    await _pump(tester, _parse(_plain('<h2>\n\n<p></p>\n\n</h2>')));
+    expect(_line(tester, 'After').top, moreOrLessEquals(after));
+    expect(await _rules(tester), rules);
   });
 
   // Mutation: leave out the next visible block in `isLinelessLeadHeadingAt`

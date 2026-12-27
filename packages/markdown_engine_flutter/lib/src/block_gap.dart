@@ -6,7 +6,6 @@ import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/ast.dart'
     show
         htmlBlockResolutionOptions,
-        htmlInheritedContextOf,
         isAnonymousParagraph,
         isEmptyParagraphNode,
         leadsHeadingGroup;
@@ -447,21 +446,21 @@ double _edgeMargin(
   return maxMargin;
 }
 
-/// Whether [a] ends in a heading that draws no line and leads the group [b]
-/// goes on with: the opening tag of an HTML heading element, of any level, with
-/// nothing before its first block. That heading draws only the space above the
-/// heading's first line, which [b] draws.
-bool opensHeadingOf(
-  MarkdownBlockNode a,
-  MarkdownBlockNode b, {
+/// Whether [block] ends in a heading that draws no line and leads a group: the
+/// opening tag of an HTML heading element, of any level, with nothing before
+/// its first block. That heading draws only the space above the heading's first
+/// line, which the next block that draws holds, since a heading leads a group
+/// only when a later block of it draws.
+bool endsInHeadingOpening(
+  MarkdownBlockNode block, {
   bool showFrontmatter = false,
   MarkdownOptions? fallbackOptions,
 }) {
-  if (a is! HtmlBlockNode && a is! HeadingNode) {
+  if (block is! HtmlBlockNode && block is! HeadingNode) {
     return false;
   }
   final MarkdownBlockNode last = blockEdgeChain(
-    a,
+    block,
     BlockEdge.bottom,
     showFrontmatter: showFrontmatter,
     fallbackOptions: fallbackOptions,
@@ -472,15 +471,6 @@ bool opensHeadingOf(
         last.children,
         resolveHtml: fallbackOptions?.resolveHtml ?? false,
         softBreakAsHardBreak: fallbackOptions?.softBreakAsHardBreak ?? false,
-      ) &&
-      blockEdgeChain(
-        b,
-        BlockEdge.top,
-        showFrontmatter: showFrontmatter,
-        fallbackOptions: fallbackOptions,
-      ).any(
-        (MarkdownBlockNode block) =>
-            htmlInheritedContextOf(block)?.headingLevel == last.level,
       );
 }
 
@@ -492,7 +482,7 @@ bool opensHeadingOf(
 ///   `bottom(a)`, `top(b)`, [BlockGapContext.floor], and
 ///   [BlockGapContext.emptyParagraphMargin] when [between] contains any
 ///   explicit empty `<p></p>`, or `0.0` when [a] ends in the opening of the
-///   heading that [b] goes on with ([opensHeadingOf]).
+///   heading that [b] goes on with ([endsInHeadingOpening]).
 /// - When [a] is `null` and [b] is non-null (leading), returns
 ///   [BlockGapContext.emptyParagraphMargin] when [between] contains any
 ///   explicit empty `<p></p>`, otherwise `0.0`.
@@ -517,9 +507,8 @@ double blockGap(
       (a != null && b != null)) {
     if (a != null &&
         b != null &&
-        opensHeadingOf(
+        endsInHeadingOpening(
           a,
-          b,
           showFrontmatter: showFrontmatter,
           fallbackOptions: fallbackOptions,
         )) {

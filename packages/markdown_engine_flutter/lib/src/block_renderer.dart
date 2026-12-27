@@ -76,9 +76,9 @@ import 'block_gap.dart'
         BlockGapContext,
         blockEdgeChain,
         blockGap,
+        endsInHeadingOpening,
         listItemGapAfter,
-        listUsesScalarItemGap,
-        opensHeadingOf;
+        listUsesScalarItemGap;
 import 'block_scope.dart';
 import 'built_in_math.dart';
 import 'built_in_mermaid.dart';
@@ -4727,7 +4727,7 @@ final class _ColumnFacts {
       fallbackOptions: fallbackOptions,
     ).last;
     return next < blocks.length &&
-        opensHeadingOf(block, blocks[next], fallbackOptions: fallbackOptions) &&
+        endsInHeadingOpening(block, fallbackOptions: fallbackOptions) &&
         identical(edge(BlockEdge.top), edge(BlockEdge.bottom));
   }
 
