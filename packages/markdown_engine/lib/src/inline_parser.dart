@@ -2900,24 +2900,11 @@ final class _InlineResolver {
       if (prevSec != null) {
         secId = prevSec.blockId;
         carry!.carriedFootnoteSectionId = true;
-        final List<FootnoteDefinitionNode> prevDefs = rawFootnoteSectionDefs(
+        secIdentity = carriedFootnoteSectionIdentity(
           prevSec,
+          orderedCited,
+          null,
         );
-        if (prevDefs.length == orderedCited.length) {
-          bool allDefsIdentical = true;
-          for (int i = 0; i < orderedCited.length; i++) {
-            if (!identical(
-              orderedCited[i].contentIdentity,
-              prevDefs[i].contentIdentity,
-            )) {
-              allDefsIdentical = false;
-              break;
-            }
-          }
-          if (allDefsIdentical) {
-            secIdentity = prevSec.contentIdentity;
-          }
-        }
       }
       final FootnoteSectionNode section =
           lastSec != null &&

@@ -1535,28 +1535,14 @@ reconcileFallbackWindow({
               ? finalFootnotes
               : freezeFreshList(finalFootnotes.sublist(0, citedCount)))
         : rawFootnoteSectionDefs(sec);
-    Object? secIdentity;
     final FootnoteSectionNode? prevSec = carry.prevFootnoteSection;
-    if (prevSec != null) {
-      final List<FootnoteDefinitionNode> prevDefs = rawFootnoteSectionDefs(
-        prevSec,
-      );
-      if (prevDefs.length == citedDefs.length) {
-        bool allDefsIdentical = true;
-        for (int i = 0; i < citedDefs.length; i++) {
-          if (!identical(
-            citedDefs[i].contentIdentity,
-            prevDefs[i].contentIdentity,
-          )) {
-            allDefsIdentical = false;
-            break;
-          }
-        }
-        if (allDefsIdentical) {
-          secIdentity = prevSec.contentIdentity;
-        }
-      }
-    }
+    final Object? secIdentity = prevSec == null
+        ? null
+        : carriedFootnoteSectionIdentity(
+            prevSec,
+            citedDefs,
+            htmlInheritedContextOf(sec),
+          );
     final FootnoteSectionNode rebuiltSection = carryRunAttachment(
       sec,
       createFrozenFootnoteSectionNode(

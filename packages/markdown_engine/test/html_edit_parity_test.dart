@@ -309,6 +309,47 @@ void main() {
         );
       });
     }
+
+    for (final String open in <String>['<i>', '<b>', '<summary>', '<h2>']) {
+      const String note = '\n\nx[^1]\n\n[^1]: \n\nz';
+      final String close = open.replaceFirst('<', '</');
+
+      // Mutation: in `carriedFootnoteSectionIdentity`, drop the comparison of
+      // the contexts.
+      test('a section of empty footnotes, as $open comes and goes', () {
+        final MarkdownDocument held = _expectEdits('a$note', <_Edit>[
+          _edit(0, 1, open),
+        ], _options());
+        expect(htmlInheritedContextOf(held.blocks.last), isNotNull);
+        for (final String other in <String>['a', '']) {
+          final MarkdownDocument edited = _expectEdits('$open$note', <_Edit>[
+            _edit(0, open.length, other),
+            _edit(other.length + note.length, 0, 'z'),
+            _edit(0, other.length, open),
+            _edit(0, open.length, other),
+          ], _options());
+          expect(htmlInheritedContextOf(edited.blocks.last), isNull);
+        }
+        _expectEdits('$open$note', <_Edit>[
+          _edit(open.length, 0, close),
+          _edit(open.length, close.length, ''),
+        ], _options());
+      });
+
+      // Mutation: in `reconcileFallbackWindow`, hand the previous section's
+      // context to `carriedFootnoteSectionIdentity` in place of the new one's.
+      test('a section of footnotes written again without $open', () {
+        final MarkdownDocument edited = _expectEdits('$open$note', <_Edit>[
+          // The definition changes too, so that it is matched by content.
+          _edit(
+            0,
+            open.length + note.length,
+            'a${note.replaceFirst(': ', ':')}',
+          ),
+        ], _options());
+        expect(htmlInheritedContextOf(edited.blocks.last), isNull);
+      });
+    }
   });
 
   group('A block inside a node made from HTML is the edited one', () {

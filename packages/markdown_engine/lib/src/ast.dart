@@ -9768,6 +9768,31 @@ FootnoteDefinitionNode createFrozenFootnoteDefinitionNode({
   contentIdentity: contentIdentity,
 );
 
+/// Package-internal: the [MarkdownBlockNode.contentIdentity] that [previous]
+/// hands to a section of [definitions] that stands in [context], or `null`
+/// when the content of the two differs.
+///
+/// The node that is the identity holds the section's context, so the identity
+/// brings that context with it: equal definitions alone, as those of empty
+/// footnotes are in any context, do not make one section's content.
+Object? carriedFootnoteSectionIdentity(
+  FootnoteSectionNode previous,
+  List<FootnoteDefinitionNode> definitions,
+  HtmlInheritedContext? context,
+) {
+  final List<FootnoteDefinitionNode> own = rawFootnoteSectionDefs(previous);
+  if (own.length != definitions.length ||
+      htmlInheritedContextOf(previous) != context) {
+    return null;
+  }
+  for (int i = 0; i < own.length; i++) {
+    if (!identical(own[i].contentIdentity, definitions[i].contentIdentity)) {
+      return null;
+    }
+  }
+  return previous.contentIdentity;
+}
+
 FootnoteSectionNode createFrozenFootnoteSectionNode({
   required String blockId,
   required List<FootnoteDefinitionNode> definitions,
