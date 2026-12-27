@@ -51,6 +51,8 @@ import 'package:markdown_engine/src/ast.dart'
 // ignore: implementation_imports
 import 'package:markdown_engine/src/document.dart' show documentExtends;
 // ignore: implementation_imports
+import 'package:markdown_engine/src/drawn_block.dart' show blockDrawsNothing;
+// ignore: implementation_imports
 import 'package:markdown_engine/src/drawn_inline.dart'
     show firstStepDraws, inlinesDrawLine, isMermaidFence;
 // ignore: implementation_imports
@@ -2911,95 +2913,28 @@ bool _holdsOnlyFloats(
   };
 }
 
-/// With [restDraws] off, the rest of an HTML conversion that [block] carries
-/// counts as no content, which tells whether [block]'s own builder draws
-/// anything above that rest's notice.
+/// [blockDrawsNothing] with the answers this view keeps for the blocks inside
+/// [block].
 bool _drawsNothing(
   MarkdownBlockNode block, {
   required bool showFrontmatter,
   MarkdownOptions? fallbackOptions,
   bool restDraws = true,
-}) {
-  switch (block) {
-    case FrontmatterNode():
-      return !showFrontmatter;
-    case ParagraphNode():
-      if (restDraws && block.omissions.isNotEmpty) {
-        return false;
-      }
-      if (fallbackOptions != null &&
-          fallbackOptions.resolveHtml &&
-          floatCountOf(block, fallbackOptions: fallbackOptions) > 0) {
-        return false;
-      }
-      return !inlinesDrawLine(
-        block.children,
-        resolveHtml: fallbackOptions?.resolveHtml ?? false,
-        softBreakAsHardBreak: fallbackOptions?.softBreakAsHardBreak ?? false,
-      );
-    case AlignedBlockNode():
-      if (restDraws && block.omissions.isNotEmpty) {
-        return false;
-      }
-      return !VisibleBlocks(
-        block.children,
-        showFrontmatter: false,
-        fallbackOptions: fallbackOptions,
-      ).anyVisible(0, block.children.length);
-    case HtmlBlockNode():
-      final ResolvedHtmlFragment fragment = resolveHtmlBlockForRender(
+}) => block is FrontmatterNode
+    ? !showFrontmatter
+    : blockDrawsNothing(
         block,
-        fallbackOptions: fallbackOptions,
+        options: fallbackOptions,
+        restDraws: restDraws,
+        anyDraws: (List<MarkdownBlockNode> blocks, MarkdownOptions? options) =>
+            VisibleBlocks(
+              blocks,
+              showFrontmatter: false,
+              fallbackOptions: options,
+            ).anyVisible(0, blocks.length),
+        fragmentOf: (HtmlBlockNode block) =>
+            resolveHtmlBlockForRender(block, fallbackOptions: fallbackOptions),
       );
-      if (omissionsOfFragment(fragment).isNotEmpty) {
-        return false;
-      }
-      final MarkdownOptions effectiveOptions = htmlBlockResolutionOptions(
-        block,
-        fallbackOptions ?? const MarkdownOptions(),
-      );
-      return !VisibleBlocks(
-        fragment.blocks,
-        showFrontmatter: false,
-        fallbackOptions: effectiveOptions,
-      ).anyVisible(0, fragment.blocks.length);
-    case TableNode():
-      if (tableColumnCount(block) > 0 ||
-          (restDraws
-              ? block.omissions.isNotEmpty
-              : block.omittedRowCount > 0 || block.omittedColumnCount > 0)) {
-        return false;
-      }
-      final List<List<MarkdownBlockNode>> captions = block.captions;
-      if (captions.isEmpty) {
-        return true;
-      }
-      for (final List<MarkdownBlockNode> caption in captions) {
-        if (VisibleBlocks(
-          caption,
-          showFrontmatter: false,
-          fallbackOptions: fallbackOptions,
-        ).anyVisible(0, caption.length)) {
-          return false;
-        }
-      }
-      return true;
-    case HeadingNode():
-    case BlockQuoteNode():
-    case AlertNode():
-    case ListNode():
-    case ListItemNode():
-    case DetailsBlockNode():
-    case FigureBlockNode():
-    case CodeBlockNode():
-    case ThematicBreakNode():
-    case MathBlockNode():
-    case DefinitionListNode():
-    case FootnoteDefinitionNode():
-    case FootnoteSectionNode():
-      return false;
-  }
-}
 
 /// Lazy reader of which blocks in a sibling list draw content and face each
 /// other for spacing.

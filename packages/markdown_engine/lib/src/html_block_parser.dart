@@ -18,6 +18,7 @@ import 'ast_walkers.dart'
 import 'block_direction.dart';
 import 'budgets.dart';
 import 'debug_counters.dart';
+import 'drawn_block.dart' show blockDrawsNothing;
 import 'drawn_inline.dart';
 import 'emoji.dart';
 import 'entities.dart';
@@ -5542,6 +5543,10 @@ final class _HtmlAstBuilder {
   @useResult
   MarkdownBlockNode _withRest(MarkdownBlockNode block) {
     final HtmlInheritedContext? prev = htmlInheritedContextOf(block);
+    assert(
+      !(prev?.leadsHeadingGroup ?? false),
+      'a heading that leads a group has a later block of it after it',
+    );
     return _standsFor(
       block,
       attachHtmlInheritedContext(
@@ -5549,7 +5554,6 @@ final class _HtmlAstBuilder {
         HtmlInheritedContext(
           wrappers: prev?.wrappers ?? const <HtmlWrapperEntry>[],
           headingLevel: prev?.headingLevel,
-          leadsHeadingGroup: prev?.leadsHeadingGroup ?? false,
           endsHeadingLevel: prev?.endsHeadingLevel,
           restOmitted: true,
         ),
@@ -8155,7 +8159,7 @@ final class _HtmlAstBuilder {
   /// own node with its inline content paired by the builder. A heading
   /// element that holds blocks is distributed: its inline content before
   /// the first block stays the heading, and each block after it records
-  /// the heading level, the last one ending the group.
+  /// the heading level ([_appendHeadingGroup]).
   void _foldHeading(
     HtmlElement elem,
     HeadingNode block, {
@@ -8211,22 +8215,51 @@ final class _HtmlAstBuilder {
       idPrefix: idPrefix,
     );
     _activeHeadingLevel = saved;
-    if (rest.isNotEmpty) {
-      out.last = _leadingHeadingGroup(heading);
+    _appendHeadingGroup(
+      rest,
+      out: out,
+      hasLead: true,
+      level: block.level,
+      wrappers: const <HtmlWrapperEntry>[],
+    );
+  }
+
+  /// Appends [rest], the blocks of a heading element of [level] after its own
+  /// heading, which is the last of [out] when [hasLead] holds.
+  ///
+  /// The last of them that draws ends the group, and the heading leads it.
+  /// When none draws the heading is the whole of what is drawn, so it leads
+  /// no group and has its own rule.
+  void _appendHeadingGroup(
+    List<MarkdownBlockNode> rest, {
+    required List<MarkdownBlockNode> out,
+    required bool hasLead,
+    required int level,
+    required List<HtmlWrapperEntry> wrappers,
+  }) {
+    int end = rest.length - 1;
+    while (end >= 0 && _drawsNothing(rest[end])) {
+      end--;
+    }
+    if (end >= 0 && hasLead) {
+      out.last = _leadingHeadingGroup(out.last as HeadingNode);
     }
     for (int i = 0; i < rest.length; i++) {
-      final MarkdownBlockNode member = rest[i];
       out.add(
-        i == rest.length - 1
-            ? _endingHeadingGroup(
-                member,
-                level: block.level,
-                wrappers: const <HtmlWrapperEntry>[],
-              )
-            : member,
+        i == end
+            ? _endingHeadingGroup(rest[i], level: level, wrappers: wrappers)
+            : rest[i],
       );
     }
   }
+
+  bool _drawsNothing(MarkdownBlockNode block) => blockDrawsNothing(
+    block,
+    options: options,
+    anyDraws: (List<MarkdownBlockNode> blocks, _) =>
+        !blocks.every(_drawsNothing),
+    fragmentOf: resolveHtmlBlockFragment,
+  );
 
   /// [heading], which the later blocks of its element follow, as a copy that
   /// records it leads their group.
@@ -8248,8 +8281,8 @@ final class _HtmlAstBuilder {
     );
   }
 
-  /// [block], the last block of a heading element of [level] that holds
-  /// blocks, as the heading's group holds it: a copy that records it ends
+  /// [block], the last block that draws in a heading element of [level] that
+  /// holds blocks, as the heading's group holds it: a copy that records it ends
   /// the group, under the wrappers [block] stands in, or [wrappers] when it
   /// records none.
   ///
@@ -8264,6 +8297,10 @@ final class _HtmlAstBuilder {
   }) {
     final MarkdownBlockNode fresh = _freshFoldCopy(block, wrap: false);
     final HtmlInheritedContext? prev = htmlInheritedContextOf(block);
+    assert(
+      !(prev?.leadsHeadingGroup ?? false),
+      'a heading that leads a group has a later block of it that draws',
+    );
     final int? ended = prev?.endsHeadingLevel;
     final MarkdownBlockNode copy = attachHtmlInheritedContext(
       carryRunAttachment(
@@ -8275,7 +8312,6 @@ final class _HtmlAstBuilder {
       HtmlInheritedContext(
         wrappers: prev?.wrappers ?? wrappers,
         headingLevel: prev?.headingLevel ?? level,
-        leadsHeadingGroup: prev?.leadsHeadingGroup ?? false,
         endsHeadingLevel: ended == null ? level : math.min(ended, level),
         restOmitted: prev?.restOmitted ?? false,
       ),
@@ -9073,29 +9109,17 @@ final class _HtmlAstBuilder {
             idPrefix: idPrefix,
           );
           _activeHeadingLevel = savedHeadingLevel;
-          if (restBlocks.isNotEmpty) {
-            if (groupBlocks.isNotEmpty) {
-              groupBlocks.last = _leadingHeadingGroup(
-                groupBlocks.last as HeadingNode,
-              );
-            }
-            for (int i = 0; i < restBlocks.length; i++) {
-              final MarkdownBlockNode block = restBlocks[i];
-              groupBlocks.add(
-                i == restBlocks.length - 1
-                    ? _endingHeadingGroup(
-                        block,
-                        level: level,
-                        wrappers: _activeWrappers.isEmpty
-                            ? const <HtmlWrapperEntry>[]
-                            : freezeFreshList<HtmlWrapperEntry>(
-                                List<HtmlWrapperEntry>.of(_activeWrappers),
-                              ),
-                      )
-                    : block,
-              );
-            }
-          }
+          _appendHeadingGroup(
+            restBlocks,
+            out: groupBlocks,
+            hasLead: groupBlocks.isNotEmpty,
+            level: level,
+            wrappers: _activeWrappers.isEmpty
+                ? const <HtmlWrapperEntry>[]
+                : freezeFreshList<HtmlWrapperEntry>(
+                    List<HtmlWrapperEntry>.of(_activeWrappers),
+                  ),
+          );
         }
         if (alignSlot != null) {
           if (!_keepBlockContainer(

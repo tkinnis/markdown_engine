@@ -6,7 +6,12 @@ import 'dart:math' as math;
 
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/ast.dart'
-    show HtmlInheritedContext, childBlockListsOf, htmlInheritedContextOf;
+    show
+        HtmlInheritedContext,
+        childBlockListsOf,
+        htmlInheritedContextOf,
+        resolveHtmlBlockFragment;
+import 'package:markdown_engine/src/drawn_block.dart' show blockDrawsNothing;
 import 'package:test/test.dart';
 
 MarkdownDocument _parse(
@@ -55,6 +60,20 @@ List<int> _unended(MarkdownDocument document) {
   }
   return open;
 }
+
+bool _drawsNothing(MarkdownBlockNode block) => blockDrawsNothing(
+  block,
+  options: const MarkdownOptions.github(),
+  anyDraws: (List<MarkdownBlockNode> blocks, _) => !blocks.every(_drawsNothing),
+  fragmentOf: resolveHtmlBlockFragment,
+);
+
+/// Whether a block of [document] that draws nothing ends a heading's group.
+bool _endsOnNothing(MarkdownDocument document) => _blocksOf(document).any(
+  (MarkdownBlockNode block) =>
+      htmlInheritedContextOf(block)?.endsHeadingLevel != null &&
+      _drawsNothing(block),
+);
 
 int _leads(MarkdownDocument document) => _blocksOf(document)
     .where(
@@ -137,9 +156,63 @@ void main() {
     }
   });
 
-  // Mutation: leave the inherited context out of `_freshFoldCopy`, or let the
+  // Mutations: leave the enclosing level out of `_leadingHeadingGroup` (red:
+  // the first), or the mark out of the copy `_markNestedHeadings` makes of a
+  // heading (red: the second).
+  for (final (String source, List<(int, int?)> leads)
+      in <(String, List<(int, int?)>)>[
+        (
+          '<h1>x<b><h2>y<p>z</p></h2></b></h1>',
+          <(int, int?)>[(1, null), (2, 1)],
+        ),
+        (
+          '<h1>x<b><h2>y<div><h3>c<p>d</p></h3></div></h2></b></h1>',
+          <(int, int?)>[(1, null), (2, 1), (3, 1)],
+        ),
+      ]) {
+    test('each heading of $source leads its group and has the level round '
+        'it', () {
+      expect(<(int, int?)>[
+        for (final MarkdownBlockNode block in _blocksOf(_parse(source)))
+          if (htmlInheritedContextOf(block) case final HtmlInheritedContext c
+              when c.leadsHeadingGroup)
+            ((block as HeadingNode).level, c.headingLevel),
+      ], leads);
+    });
+  }
+
+  // Mutations: in `_appendHeadingGroup`, end the group on its last block
+  // whatever it draws (red: all), or let the heading lead a group in which no
+  // later block draws (red: the last three).
+  group('a group ends on its last block that draws', () {
+    for (final (String source, String? last) in <(String, String?)>[
+      ('<h2>\n\nFirst\n\n<p></p>\n\n</h2>', 'First'),
+      ('<h2>Title<p>First</p><div><p></p></div></h2>', 'First'),
+      ('<h2>Title\n\n<a id="x"></a>\n\n</h2>', null),
+      ('<h2>\n\n<p></p>\n\n</h2>', null),
+      ('# Title <div></div>', null),
+    ]) {
+      test(source.replaceAll('\n', r'\n'), () {
+        final MarkdownDocument document = _parse(source);
+        expect(_leads(document), last == null ? 0 : 1);
+        expect(
+          _blocksOf(document)
+              .where(
+                (MarkdownBlockNode block) =>
+                    htmlInheritedContextOf(block)?.endsHeadingLevel != null,
+              )
+              .map((MarkdownBlockNode block) => block.toPlainText()),
+          <String>[?last],
+        );
+      });
+    }
+  });
+
+  // Mutation: leave the inherited context out of `_freshFoldCopy`, end a group
+  // on its last block whatever that draws, or let the
   // level of an outer heading replace the one a block ends (red).
-  test('every heading that leads a group has a later block that ends it', () {
+  test('every heading that leads a group has a later block that draws and ends '
+      'it', () {
     final math.Random random = math.Random(7);
     int leads = 0;
     final List<String> failures = <String>[];
@@ -153,7 +226,7 @@ void main() {
         maxHtmlInlines: inlines,
       );
       leads += _leads(document);
-      if (_unended(document).isNotEmpty) {
+      if (_unended(document).isNotEmpty || _endsOnNothing(document)) {
         failures.add('${source.replaceAll('\n', r'\n')} ($blocks, $inlines)');
       }
     }

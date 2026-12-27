@@ -387,6 +387,63 @@ void main() {
     });
   }
 
+  // Mutation: ask in `_drawsNoLineBeforeHeadingAt` only whether the block ends
+  // in the opening of a heading, not whether that is all it draws (red: the
+  // bullet stands beside "First").
+  testWidgets('the bullet of an item stands beside the paragraph written '
+      'before the opening tag of a heading', (WidgetTester tester) async {
+    double bullet() => tester.getTopLeft(find.byType(MarkdownListBullet)).dy;
+    await _pump(tester, _parse('- <p>x</p>'));
+    final double alone = bullet();
+    await _pump(tester, _parse(_item('<p>x</p>${_group('h2')}')));
+    expect(_line(tester, 'First').top, greaterThan(_line(tester, 'x').bottom));
+    expect(bullet(), moreOrLessEquals(alone));
+  });
+
+  // Mutation: leave out `inlinesDrawLine` in `isLinelessLeadHeadingAt` (red:
+  // the space above the heading goes between its two lines).
+  testWidgets('a heading with text of its own keeps the space above it in a '
+      'column', (WidgetTester tester) async {
+    await _pump(
+      tester,
+      _parse(_quoted('<p>x</p>\n<h2>Lead</h2>\n<p>First</p>')),
+    );
+    final double lead = _line(tester, 'Lead').top;
+    final double first = _line(tester, 'First').top;
+    await _pump(tester, _parse(_quoted('<p>x</p>\n<h2>Lead<p>First</p></h2>')));
+    expect(_line(tester, 'Lead').top, moreOrLessEquals(lead));
+  });
+
+  // Mutation: leave out the next visible block in `isLinelessLeadHeadingAt`
+  // (red: the space above the heading is lost).
+  testWidgets('a heading opened after a paragraph of the same HTML block keeps '
+      'the space above it', (WidgetTester tester) async {
+    await _pump(
+      tester,
+      _parse('<p>x</p>${_group('h2', attributes: ' align="left"')}'),
+    );
+    final double aligned = _line(tester, 'First').top;
+    await _pump(tester, _parse('<p>x</p>${_group('h2')}'));
+    expect(_line(tester, 'First').top, moreOrLessEquals(aligned));
+  });
+
+  // Mutation: end a heading's group on its last block though that draws
+  // nothing (red: the rule stands one gap lower).
+  for (final (String empty, String without) in <(String, String)>[
+    ('<h2>\n\nFirst\n\n<p></p>\n\n</h2>', '<h2>\n\nFirst\n\n</h2>'),
+    ('<h2>First\n\n<a id="x"></a>\n\n</h2>', '<h2>First</h2>'),
+    ('# First <div></div>', '# First'),
+  ]) {
+    testWidgets('${empty.replaceAll('\n', r'\n')} draws its rule where the '
+        'heading without the empty blocks does', (WidgetTester tester) async {
+      await _pump(tester, _parse(_plain(without)));
+      final List<double> expected = await _rules(tester);
+      expect(expected, hasLength(1));
+      await _pump(tester, _parse(_plain(empty)));
+      expect(await _rules(tester), expected);
+    });
+  }
+
   // Mutation: leave the inherited context out of the copy a budget's cut makes
   // of the last block, `_freshFoldCopy` in the converter (red: no rule).
   testWidgets('a heading that a budget cuts inside a quote draws one rule', (
