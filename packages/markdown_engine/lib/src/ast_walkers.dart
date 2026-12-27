@@ -1,6 +1,5 @@
 import 'ast.dart';
 import 'html_block_parser.dart';
-import 'html_fold.dart' show transferFoldSplitGroups;
 import 'options.dart';
 import 'security.dart';
 import 'slugs.dart';
@@ -663,19 +662,19 @@ List<MarkdownBlockNode> recomputeResolvedHtmlBlockSlugs(
         if (slug == child.slug) {
           return child;
         }
-        final HeadingNode rebuiltHeading = createFrozenHeadingNode(
-          blockId: child.blockId,
-          level: child.level,
-          text: child.text,
-          slug: slug,
-          explicitId: child.explicitId,
-          children: child.children,
-          isSetext: child.isSetext,
-          span: child.span,
+        return carryHeadingSlugText(
+          child,
+          createFrozenHeadingNode(
+            blockId: child.blockId,
+            level: child.level,
+            text: child.text,
+            slug: slug,
+            explicitId: child.explicitId,
+            children: child.children,
+            isSetext: child.isSetext,
+            span: child.span,
+          ),
         );
-        carryHeadingSlugText(child, rebuiltHeading);
-        onHeadingRebuilt?.call(child, rebuiltHeading);
-        return rebuiltHeading;
       }(),
       HtmlBlockNode() => () {
         if (!htmlBlockHoldsHeadings(child)) {
@@ -703,9 +702,14 @@ List<MarkdownBlockNode> recomputeResolvedHtmlBlockSlugs(
       }(),
       _ => child,
     };
-    return identical(visitedChild, child)
-        ? child
-        : carryRunAttachment(child, visitedChild);
+    if (identical(visitedChild, child)) {
+      return child;
+    }
+    final MarkdownBlockNode carried = carryRunAttachment(child, visitedChild);
+    if (child is HeadingNode) {
+      onHeadingRebuilt?.call(child, carried as HeadingNode);
+    }
+    return carried;
   }
 
   return _visitBlockList(blocks, visitHtmlChild);
@@ -713,9 +717,8 @@ List<MarkdownBlockNode> recomputeResolvedHtmlBlockSlugs(
 
 /// Recomputes deduplicated heading slugs and outline items recursively across
 /// all container blocks in [blocks], reusing unchanged containers by reference.
-/// Under `resolveHtml` the rebuilt blocks keep the split groups [blocks] record
-/// ([transferFoldSplitGroups]), which the fold feeds, and the HTML export
-/// writes, as one block.
+/// The rebuilt blocks carry the facts [blocks] hold ([carryRunAttachment]),
+/// the split groups the fold feeds as one block among them.
 ({List<MarkdownBlockNode> blocks, List<MarkdownOutlineItem> outline})
 recomputeSlugsAndOutline(
   List<MarkdownBlockNode> blocks,
@@ -746,18 +749,19 @@ recomputeSlugsAndOutline(
         if (slug == b.slug) {
           return b;
         }
-        final HeadingNode rebuiltHeading = createFrozenHeadingNode(
-          blockId: b.blockId,
-          level: b.level,
-          text: b.text,
-          slug: slug,
-          explicitId: b.explicitId,
-          children: b.children,
-          isSetext: b.isSetext,
-          span: b.span,
+        return carryHeadingSlugText(
+          b,
+          createFrozenHeadingNode(
+            blockId: b.blockId,
+            level: b.level,
+            text: b.text,
+            slug: slug,
+            explicitId: b.explicitId,
+            children: b.children,
+            isSetext: b.isSetext,
+            span: b.span,
+          ),
         );
-        carryHeadingSlugText(b, rebuiltHeading);
-        return rebuiltHeading;
       }(),
       HtmlBlockNode() => () {
         if (!htmlBlockHoldsHeadings(b)) {
@@ -792,9 +796,6 @@ recomputeSlugsAndOutline(
     debugVerifyAttachmentsCarried(blocks, updated),
     'recomputeSlugsAndOutline must preserve run attachments and inherited contexts',
   );
-  if (options.resolveHtml) {
-    transferFoldSplitGroups(blocks, updated);
-  }
   return (
     blocks: wrapFixedUnmodifiableList(updated),
     outline: freezeFreshList(outline),

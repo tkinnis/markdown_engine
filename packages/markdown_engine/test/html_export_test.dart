@@ -1202,17 +1202,17 @@ void main() {
     test(
       'shares enclosing wrapper chains across siblings and wraps standalone blocks',
       () {
-        final ParagraphNode p1 = ParagraphNode(
+        ParagraphNode p1 = ParagraphNode(
           blockId: 'w-p1',
           children: const <MarkdownInlineNode>[TextNode('First')],
         );
-        final CodeBlockNode fence = CodeBlockNode(
+        CodeBlockNode fence = CodeBlockNode(
           blockId: 'w-code',
           literal: 'x\n',
           language: 'dart',
           isFenced: true,
         );
-        final ParagraphNode p2 = ParagraphNode(
+        ParagraphNode p2 = ParagraphNode(
           blockId: 'w-p2',
           children: const <MarkdownInlineNode>[TextNode('Third')],
         );
@@ -1221,9 +1221,9 @@ void main() {
             HtmlWrapperEntry(kind: HtmlWrapperKind.bold, tagName: 'b'),
           ],
         );
-        attachHtmlInheritedContext(p1, boldCtx);
-        attachHtmlInheritedContext(fence, boldCtx);
-        attachHtmlInheritedContext(p2, boldCtx);
+        p1 = attachHtmlInheritedContext(p1, boldCtx);
+        fence = attachHtmlInheritedContext(fence, boldCtx);
+        p2 = attachHtmlInheritedContext(p2, boldCtx);
 
         const HtmlRenderer githubRenderer = HtmlRenderer(
           options: MarkdownOptions.github(),
@@ -1252,15 +1252,15 @@ void main() {
 
         // Link wrapper sanitizes href and writes title; abbr writes title;
         // nested wrapper transitions close only the departing suffix.
-        final ParagraphNode linkedAndAbbr = ParagraphNode(
+        ParagraphNode linkedAndAbbr = ParagraphNode(
           blockId: 'w-la',
           children: const <MarkdownInlineNode>[TextNode('Inside')],
         );
-        final ParagraphNode blockedLink = ParagraphNode(
+        ParagraphNode blockedLink = ParagraphNode(
           blockId: 'w-bad',
           children: const <MarkdownInlineNode>[TextNode('Safe')],
         );
-        attachHtmlInheritedContext(
+        linkedAndAbbr = attachHtmlInheritedContext(
           linkedAndAbbr,
           const HtmlInheritedContext(
             wrappers: <HtmlWrapperEntry>[
@@ -1278,7 +1278,7 @@ void main() {
             ],
           ),
         );
-        attachHtmlInheritedContext(
+        blockedLink = attachHtmlInheritedContext(
           blockedLink,
           const HtmlInheritedContext(
             wrappers: <HtmlWrapperEntry>[
@@ -1307,16 +1307,16 @@ void main() {
         // Trailing empty blocks (`FrontmatterNode` and comment-only
         // `HtmlBlockNode`) keep the closing wrapper tag before the last
         // non-empty block's trailing newline.
-        final FrontmatterNode trailingFm = FrontmatterNode(
+        FrontmatterNode trailingFm = FrontmatterNode(
           blockId: 'w-fm',
           frontmatter: const MarkdownFrontmatter(raw: 'k: v'),
         );
-        final HtmlBlockNode commentHtml = HtmlBlockNode(
+        HtmlBlockNode commentHtml = HtmlBlockNode(
           blockId: 'w-comment',
           literal: '<!-- hidden -->\n',
         );
-        attachHtmlInheritedContext(trailingFm, boldCtx);
-        attachHtmlInheritedContext(commentHtml, boldCtx);
+        trailingFm = attachHtmlInheritedContext(trailingFm, boldCtx);
+        commentHtml = attachHtmlInheritedContext(commentHtml, boldCtx);
         expect(
           githubRenderer.render(<MarkdownBlockNode>[p1, trailingFm]),
           '<b><p>First</p></b>\n',
@@ -1394,7 +1394,7 @@ void main() {
         );
 
         // `AnchorInlineNode` inside an open link wrapper renders as `<span>`.
-        final ParagraphNode anchorInLink = ParagraphNode(
+        ParagraphNode anchorInLink = ParagraphNode(
           blockId: 'w-anchor-in-link',
           children: const <MarkdownInlineNode>[
             AnchorInlineNode(
@@ -1403,7 +1403,7 @@ void main() {
             ),
           ],
         );
-        attachHtmlInheritedContext(
+        anchorInLink = attachHtmlInheritedContext(
           anchorInLink,
           const HtmlInheritedContext(
             wrappers: <HtmlWrapperEntry>[
@@ -1422,11 +1422,11 @@ void main() {
         );
 
         // `anchorId` and `anchorName` on a link wrapper without `destination`.
-        final ParagraphNode anchoredLink = ParagraphNode(
+        ParagraphNode anchoredLink = ParagraphNode(
           blockId: 'w-anchor-attrs',
           children: const <MarkdownInlineNode>[TextNode('Anchored')],
         );
-        attachHtmlInheritedContext(
+        anchoredLink = attachHtmlInheritedContext(
           anchoredLink,
           const HtmlInheritedContext(
             wrappers: <HtmlWrapperEntry>[
@@ -1447,15 +1447,15 @@ void main() {
 
         // `!options.resolveHtml` branch percent-encodes href and keeps blocked
         // link wrappers without unwrapping.
-        final ParagraphNode rawLinkPara = ParagraphNode(
+        ParagraphNode rawLinkPara = ParagraphNode(
           blockId: 'w-raw-link',
           children: const <MarkdownInlineNode>[TextNode('Raw link')],
         );
-        final ParagraphNode rawBlockedPara = ParagraphNode(
+        ParagraphNode rawBlockedPara = ParagraphNode(
           blockId: 'w-raw-blocked',
           children: const <MarkdownInlineNode>[TextNode('Blocked raw')],
         );
-        attachHtmlInheritedContext(
+        rawLinkPara = attachHtmlInheritedContext(
           rawLinkPara,
           const HtmlInheritedContext(
             wrappers: <HtmlWrapperEntry>[
@@ -1468,7 +1468,7 @@ void main() {
             ],
           ),
         );
-        attachHtmlInheritedContext(
+        rawBlockedPara = attachHtmlInheritedContext(
           rawBlockedPara,
           const HtmlInheritedContext(
             wrappers: <HtmlWrapperEntry>[
@@ -1641,7 +1641,7 @@ void main() {
 
         // Direct nested `LinkNode` under a link wrapper verifies
         // `_consumePendingLink` consumes the open wrapper once.
-        final ParagraphNode wrappedNestedLink = ParagraphNode(
+        ParagraphNode wrappedNestedLink = ParagraphNode(
           blockId: 'w-nested-link',
           children: const <MarkdownInlineNode>[
             LinkNode(
@@ -1656,7 +1656,7 @@ void main() {
             ),
           ],
         );
-        attachHtmlInheritedContext(
+        wrappedNestedLink = attachHtmlInheritedContext(
           wrappedNestedLink,
           const HtmlInheritedContext(
             wrappers: <HtmlWrapperEntry>[

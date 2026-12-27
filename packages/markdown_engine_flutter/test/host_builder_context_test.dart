@@ -131,7 +131,7 @@ MarkdownDocument _linkedNestedMathDocument({
       ),
     ],
   );
-  final ParagraphNode para = createFrozenParagraphNode(
+  ParagraphNode para = createFrozenParagraphNode(
     blockId: 'p-1',
     children: freezeFreshList<MarkdownInlineNode>(<MarkdownInlineNode>[
       createFrozenLinkNode(
@@ -148,16 +148,16 @@ MarkdownDocument _linkedNestedMathDocument({
     ]),
     span: SourceSpan.zero,
   );
-  attachHtmlInheritedContext(para, linkCtx);
+  para = attachHtmlInheritedContext(para, linkCtx);
 
-  final MathBlockNode mathBlock = createFrozenMathBlockNode(
+  MathBlockNode mathBlock = createFrozenMathBlockNode(
     blockId: 'm-1',
     latex: latex,
     span: SourceSpan.zero,
   );
-  attachHtmlInheritedContext(mathBlock, linkCtx);
+  mathBlock = attachHtmlInheritedContext(mathBlock, linkCtx);
 
-  final AlignedBlockNode innerDiv = createFrozenAlignedBlockNode(
+  AlignedBlockNode innerDiv = createFrozenAlignedBlockNode(
     blockId: 'd-2',
     alignment: TableAlignment.none,
     children: freezeFreshList<MarkdownBlockNode>(<MarkdownBlockNode>[
@@ -168,9 +168,9 @@ MarkdownDocument _linkedNestedMathDocument({
     direction: HtmlDirection.none,
     span: SourceSpan.zero,
   );
-  attachHtmlInheritedContext(innerDiv, linkCtx);
+  innerDiv = attachHtmlInheritedContext(innerDiv, linkCtx);
 
-  final AlignedBlockNode outerDiv = createFrozenAlignedBlockNode(
+  AlignedBlockNode outerDiv = createFrozenAlignedBlockNode(
     blockId: 'd-1',
     alignment: TableAlignment.none,
     children: freezeFreshList<MarkdownBlockNode>(<MarkdownBlockNode>[
@@ -182,7 +182,7 @@ MarkdownDocument _linkedNestedMathDocument({
     direction: HtmlDirection.none,
     span: SourceSpan.zero,
   );
-  attachHtmlInheritedContext(outerDiv, linkCtx);
+  outerDiv = attachHtmlInheritedContext(outerDiv, linkCtx);
 
   return createFrozenDocument(
     source: '',
@@ -385,12 +385,12 @@ void main() {
 
         final List<(String, String?)> tapped = <(String, String?)>[];
         DefaultTextStyle? linkDefault;
-        final MathBlockNode linkedMath = createFrozenMathBlockNode(
+        MathBlockNode linkedMath = createFrozenMathBlockNode(
           blockId: 'm-link',
           latex: 'x + 1',
           span: SourceSpan.zero,
         );
-        attachHtmlInheritedContext(
+        linkedMath = attachHtmlInheritedContext(
           linkedMath,
           const HtmlInheritedContext(
             wrappers: <HtmlWrapperEntry>[
@@ -464,7 +464,7 @@ void main() {
         );
 
         MarkdownDocument mermaidDoc(String id, HtmlInheritedContext ctx) {
-          final CodeBlockNode fence = createFrozenCodeBlockNode(
+          CodeBlockNode fence = createFrozenCodeBlockNode(
             blockId: id,
             literal: 'flowchart TD\n  A --> B\n',
             info: 'mermaid',
@@ -472,7 +472,7 @@ void main() {
             isFenced: true,
             span: SourceSpan.zero,
           );
-          attachHtmlInheritedContext(fence, ctx);
+          fence = attachHtmlInheritedContext(fence, ctx);
           return createFrozenDocument(
             source: '',
             blocks: freezeFreshList<MarkdownBlockNode>(<MarkdownBlockNode>[
@@ -1056,7 +1056,7 @@ void main() {
             ),
           ],
         );
-        final CodeBlockNode innerCode = createFrozenCodeBlockNode(
+        CodeBlockNode innerCode = createFrozenCodeBlockNode(
           blockId: 'anc-code',
           literal: 'anchored\n',
           info: '',
@@ -1064,8 +1064,8 @@ void main() {
           isFenced: true,
           span: SourceSpan.zero,
         );
-        attachHtmlInheritedContext(innerCode, anchoredCtx);
-        final AlignedBlockNode outerDiv = createFrozenAlignedBlockNode(
+        innerCode = attachHtmlInheritedContext(innerCode, anchoredCtx);
+        AlignedBlockNode outerDiv = createFrozenAlignedBlockNode(
           blockId: 'anc-div',
           alignment: TableAlignment.none,
           children: freezeFreshList<MarkdownBlockNode>(<MarkdownBlockNode>[
@@ -1076,7 +1076,7 @@ void main() {
           direction: HtmlDirection.none,
           span: SourceSpan.zero,
         );
-        attachHtmlInheritedContext(outerDiv, anchoredCtx);
+        outerDiv = attachHtmlInheritedContext(outerDiv, anchoredCtx);
         final MarkdownDocument doc = createFrozenDocument(
           source: '',
           blocks: freezeFreshList<MarkdownBlockNode>(<MarkdownBlockNode>[
@@ -1114,7 +1114,7 @@ void main() {
       (WidgetTester tester) async {
         final List<(String, String?)> tapped = <(String, String?)>[];
 
-        final CodeBlockNode nullDestInner = createFrozenCodeBlockNode(
+        CodeBlockNode nullDestInner = createFrozenCodeBlockNode(
           blockId: 'inner-null-dest',
           literal: 'outer-from-null\n',
           info: '',
@@ -1122,7 +1122,7 @@ void main() {
           isFenced: true,
           span: SourceSpan.zero,
         );
-        attachHtmlInheritedContext(
+        nullDestInner = attachHtmlInheritedContext(
           nullDestInner,
           const HtmlInheritedContext(
             wrappers: <HtmlWrapperEntry>[
@@ -1141,7 +1141,7 @@ void main() {
           ),
         );
 
-        final CodeBlockNode blockedInner = createFrozenCodeBlockNode(
+        CodeBlockNode blockedInner = createFrozenCodeBlockNode(
           blockId: 'inner-blocked-dest',
           literal: 'outer-from-blocked\n',
           info: '',
@@ -1149,7 +1149,7 @@ void main() {
           isFenced: true,
           span: SourceSpan.zero,
         );
-        attachHtmlInheritedContext(
+        blockedInner = attachHtmlInheritedContext(
           blockedInner,
           const HtmlInheritedContext(
             wrappers: <HtmlWrapperEntry>[
@@ -1612,14 +1612,14 @@ void main() {
           ),
           span: SourceSpan.zero,
         );
-        final BlockQuoteNode headingQuote = createFrozenBlockQuoteNode(
+        BlockQuoteNode headingQuote = createFrozenBlockQuoteNode(
           blockId: 'bq-h1',
           children: freezeFreshList<MarkdownBlockNode>(<MarkdownBlockNode>[
             plainChild,
           ]),
           span: SourceSpan.zero,
         );
-        attachHtmlInheritedContext(
+        headingQuote = attachHtmlInheritedContext(
           headingQuote,
           const HtmlInheritedContext(headingLevel: 1, endsHeadingGroup: true),
         );

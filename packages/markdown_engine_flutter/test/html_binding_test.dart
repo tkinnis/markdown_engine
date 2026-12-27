@@ -237,7 +237,7 @@ void main() {
           span: SourceSpan.zero,
         );
 
-        final CodeBlockNode code1 = createFrozenCodeBlockNode(
+        CodeBlockNode code1 = createFrozenCodeBlockNode(
           blockId: 'c1',
           literal: 'top\n',
           info: '',
@@ -245,16 +245,16 @@ void main() {
           isFenced: true,
           span: SourceSpan.zero,
         );
-        attachHtmlInheritedContext(code1, boldCtx);
+        code1 = attachHtmlInheritedContext(code1, boldCtx);
 
-        final MathBlockNode math1 = createFrozenMathBlockNode(
+        MathBlockNode math1 = createFrozenMathBlockNode(
           blockId: 'm1',
           latex: 'x',
           span: SourceSpan.zero,
         );
-        attachHtmlInheritedContext(math1, linkCtx);
+        math1 = attachHtmlInheritedContext(math1, linkCtx);
 
-        final TableNode table1 = createFrozenTableNode(
+        TableNode table1 = createFrozenTableNode(
           blockId: 't1',
           alignments: const <TableAlignment>[TableAlignment.none],
           headers: const <TableCellNode>[],
@@ -265,9 +265,9 @@ void main() {
           ],
           span: SourceSpan.zero,
         );
-        attachHtmlInheritedContext(table1, h1Ctx);
+        table1 = attachHtmlInheritedContext(table1, h1Ctx);
 
-        final AlignedBlockNode container1 = createFrozenAlignedBlockNode(
+        AlignedBlockNode container1 = createFrozenAlignedBlockNode(
           blockId: 'box-1',
           alignment: TableAlignment.none,
           children: freezeFreshList<MarkdownBlockNode>(<MarkdownBlockNode>[
@@ -278,7 +278,7 @@ void main() {
           direction: HtmlDirection.none,
           span: SourceSpan.zero,
         );
-        attachHtmlInheritedContext(container1, boldCtx);
+        container1 = attachHtmlInheritedContext(container1, boldCtx);
 
         final MarkdownDocument doc1 = createFrozenDocument(
           source: '',
@@ -307,7 +307,7 @@ void main() {
         expect(_headingDividerBoxes(_lightTheme), findsOneWidget);
         expect(_leafStyleFor(tester, 'nested').fontWeight, FontWeight.w700);
 
-        final CodeBlockNode code2 = createFrozenCodeBlockNode(
+        CodeBlockNode code2 = createFrozenCodeBlockNode(
           blockId: 'c2',
           literal: 'top\n',
           info: '',
@@ -315,7 +315,7 @@ void main() {
           isFenced: true,
           span: SourceSpan.zero,
         );
-        attachHtmlInheritedContext(code2, italicCtx);
+        code2 = attachHtmlInheritedContext(code2, italicCtx);
 
         final MathBlockNode math2 = createFrozenMathBlockNode(
           blockId: 'm2',
@@ -323,7 +323,7 @@ void main() {
           span: SourceSpan.zero,
         );
 
-        final TableNode table2 = createFrozenTableNode(
+        TableNode table2 = createFrozenTableNode(
           blockId: 't2',
           alignments: const <TableAlignment>[TableAlignment.none],
           headers: const <TableCellNode>[],
@@ -334,12 +334,12 @@ void main() {
           ],
           span: SourceSpan.zero,
         );
-        attachHtmlInheritedContext(table2, h3Ctx);
+        table2 = attachHtmlInheritedContext(table2, h3Ctx);
 
         // Reuse the exact same child CodeBlockNode instance under a parent
         // whose inherited wrapper switches from bold to italic so nested-block
         // reuse depends on MarkdownBlockRenderContext.operator ==.
-        final AlignedBlockNode container2 = createFrozenAlignedBlockNode(
+        AlignedBlockNode container2 = createFrozenAlignedBlockNode(
           blockId: 'box-1',
           alignment: TableAlignment.none,
           children: freezeFreshList<MarkdownBlockNode>(<MarkdownBlockNode>[
@@ -350,7 +350,7 @@ void main() {
           direction: HtmlDirection.none,
           span: SourceSpan.zero,
         );
-        attachHtmlInheritedContext(container2, italicCtx);
+        container2 = attachHtmlInheritedContext(container2, italicCtx);
 
         final MarkdownDocument doc2 = createFrozenDocument(
           source: '',
@@ -506,7 +506,7 @@ void main() {
             );
           }
 
-          final ListNode list = createFrozenListNode(
+          ListNode list = createFrozenListNode(
             blockId: '$prefix-list',
             ordered: false,
             start: 1,
@@ -519,7 +519,7 @@ void main() {
             ]),
             span: SourceSpan.zero,
           );
-          attachHtmlInheritedContext(list, boldCtx);
+          list = attachHtmlInheritedContext(list, boldCtx);
           return list;
         }
 
@@ -602,7 +602,7 @@ void main() {
               direction: HtmlDirection.none,
             );
           });
-          final ListNode list = createFrozenListNode(
+          ListNode list = createFrozenListNode(
             blockId: '$prefix-list',
             ordered: false,
             start: 1,
@@ -611,7 +611,7 @@ void main() {
             items: freezeFreshList<ListItemNode>(items),
             span: SourceSpan.zero,
           );
-          attachHtmlInheritedContext(list, ctx);
+          list = attachHtmlInheritedContext(list, ctx);
           return createFrozenDocument(
             source: '',
             blocks: freezeFreshList<MarkdownBlockNode>(<MarkdownBlockNode>[
@@ -725,7 +725,7 @@ void main() {
         addTearDown(mdController.dispose);
         addTearDown(linkScroll.dispose);
 
-        final ListNode linkedList = createFrozenListNode(
+        ListNode linkedList = createFrozenListNode(
           blockId: 'vlink-list',
           ordered: false,
           start: 1,
@@ -753,7 +753,7 @@ void main() {
           ),
           span: SourceSpan.zero,
         );
-        attachHtmlInheritedContext(
+        linkedList = attachHtmlInheritedContext(
           linkedList,
           const HtmlInheritedContext(
             wrappers: <HtmlWrapperEntry>[
@@ -818,7 +818,7 @@ void main() {
         // h1 typography and emits one closing divider on the final item only.
         final ScrollController headingScroll = ScrollController();
         addTearDown(headingScroll.dispose);
-        final ListNode headingList = createFrozenListNode(
+        ListNode headingList = createFrozenListNode(
           blockId: 'vh1-list',
           ordered: false,
           start: 1,
@@ -846,7 +846,7 @@ void main() {
           ),
           span: SourceSpan.zero,
         );
-        attachHtmlInheritedContext(
+        headingList = attachHtmlInheritedContext(
           headingList,
           const HtmlInheritedContext(headingLevel: 1, endsHeadingGroup: true),
         );
@@ -916,7 +916,7 @@ void main() {
         );
 
         MarkdownDocument singleRowDoc(HtmlInheritedContext ctx) {
-          final AlignedBlockNode box = createFrozenAlignedBlockNode(
+          AlignedBlockNode box = createFrozenAlignedBlockNode(
             blockId: 'box-1',
             alignment: TableAlignment.none,
             children: freezeFreshList<MarkdownBlockNode>(<MarkdownBlockNode>[
@@ -927,7 +927,7 @@ void main() {
             direction: HtmlDirection.none,
             span: SourceSpan.zero,
           );
-          attachHtmlInheritedContext(box, ctx);
+          box = attachHtmlInheritedContext(box, ctx);
           return createFrozenDocument(
             source: '',
             blocks: freezeFreshList<MarkdownBlockNode>(<MarkdownBlockNode>[
@@ -1205,7 +1205,7 @@ void main() {
         final List<MarkdownBlockNode> boldBlocks = <MarkdownBlockNode>[
           for (int i = 0; i < 200; i++)
             () {
-              final ParagraphNode p = createFrozenParagraphNode(
+              ParagraphNode p = createFrozenParagraphNode(
                 blockId: 'bp-$i',
                 children: freezeFreshList<MarkdownInlineNode>(
                   <MarkdownInlineNode>[
@@ -1220,7 +1220,7 @@ void main() {
                 ),
                 span: SourceSpan.zero,
               );
-              attachHtmlInheritedContext(p, boldCtx);
+              p = attachHtmlInheritedContext(p, boldCtx);
               return p;
             }(),
         ];
@@ -1371,14 +1371,14 @@ void main() {
         ),
         span: SourceSpan.zero,
       );
-      final ParagraphNode wrappedPara = createFrozenParagraphNode(
+      ParagraphNode wrappedPara = createFrozenParagraphNode(
         blockId: 'p1',
         children: freezeFreshList<MarkdownInlineNode>(
           const <MarkdownInlineNode>[TextNode('plain')],
         ),
         span: SourceSpan.zero,
       );
-      attachHtmlInheritedContext(wrappedPara, boldCtx);
+      wrappedPara = attachHtmlInheritedContext(wrappedPara, boldCtx);
 
       expect(isCanvasSupportedBlock(plainPara, delegates), isTrue);
       expect(isCanvasSupportedBlock(wrappedPara, delegates), isFalse);
@@ -1391,7 +1391,7 @@ void main() {
         isFenced: true,
         span: SourceSpan.zero,
       );
-      final CodeBlockNode wrappedCode = createFrozenCodeBlockNode(
+      CodeBlockNode wrappedCode = createFrozenCodeBlockNode(
         blockId: 'c1',
         literal: 'x\n',
         info: '',
@@ -1399,7 +1399,7 @@ void main() {
         isFenced: true,
         span: SourceSpan.zero,
       );
-      attachHtmlInheritedContext(wrappedCode, boldCtx);
+      wrappedCode = attachHtmlInheritedContext(wrappedCode, boldCtx);
 
       expect(isCanvasSupportedBlock(plainCode, delegates), isTrue);
       expect(isCanvasSupportedBlock(wrappedCode, delegates), isFalse);
@@ -1416,7 +1416,7 @@ void main() {
         isSetext: false,
         span: SourceSpan.zero,
       );
-      final HeadingNode wrappedHeading = createFrozenHeadingNode(
+      HeadingNode wrappedHeading = createFrozenHeadingNode(
         blockId: 'h1',
         level: 2,
         text: 'Head',
@@ -1428,7 +1428,7 @@ void main() {
         isSetext: false,
         span: SourceSpan.zero,
       );
-      attachHtmlInheritedContext(wrappedHeading, boldCtx);
+      wrappedHeading = attachHtmlInheritedContext(wrappedHeading, boldCtx);
 
       expect(isCanvasSupportedBlock(plainHeading, delegates), isTrue);
       expect(isCanvasSupportedBlock(wrappedHeading, delegates), isFalse);
@@ -1444,7 +1444,7 @@ void main() {
         ],
         span: SourceSpan.zero,
       );
-      final TableNode wrappedTable = createFrozenTableNode(
+      TableNode wrappedTable = createFrozenTableNode(
         blockId: 't1',
         alignments: const <TableAlignment>[TableAlignment.none],
         headers: const <TableCellNode>[],
@@ -1455,7 +1455,7 @@ void main() {
         ],
         span: SourceSpan.zero,
       );
-      attachHtmlInheritedContext(
+      wrappedTable = attachHtmlInheritedContext(
         wrappedTable,
         const HtmlInheritedContext(headingLevel: 1, endsHeadingGroup: true),
       );

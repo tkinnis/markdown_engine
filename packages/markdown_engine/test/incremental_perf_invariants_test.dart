@@ -1,4 +1,5 @@
 import 'package:markdown_engine/markdown_engine.dart';
+import 'package:markdown_engine/src/ast.dart' show hasHtmlRunAttachment;
 import 'package:markdown_engine/src/ast_walkers.dart';
 import 'package:markdown_engine/src/block_parser.dart'
     show
@@ -7,8 +8,6 @@ import 'package:markdown_engine/src/block_parser.dart'
         TopLevelFinalizeProbe,
         parseBlocks;
 import 'package:markdown_engine/src/document.dart';
-import 'package:markdown_engine/src/html_fold.dart'
-    show countFoldSplitGroupLookups;
 import 'package:markdown_engine/src/incremental.dart' show fellBackToFullParse;
 import 'package:test/test.dart';
 
@@ -630,7 +629,7 @@ void main() {
     );
   });
 
-  group('Split-group upkeep without resolveHtml', () {
+  group('Edits of blocks a slug pass renames', () {
     // A document with headings a slug pass renames, raw HTML inside
     // paragraphs and a footnote: the shapes whose blocks a parse or an edit
     // rebuilds, and the raw tags a resolution under resolveHtml splits.
@@ -672,22 +671,17 @@ void main() {
           ('gfm', const MarkdownOptions.gfm()),
           ('extended', const MarkdownOptions.extended()),
         ]) {
-      // Only a resolution under resolveHtml records a split group, so a
-      // document without it carries none from one block list to the next.
-      // Mutation: carry the split groups in a document's creation whatever
-      // its options (red: every parse and edit looks up its rebuilt
-      // blocks).
-      test('$preset: a parse and its edits look up no split group', () {
+      // Only a resolution under resolveHtml binds a run attachment, the
+      // split group with it.
+      test('$preset: a parse and its edits bind no run attachment', () {
         expect(options.resolveHtml, isFalse);
         final MarkdownEngine engine = MarkdownEngine(defaultOptions: options);
         final IncrementalMarkdownParser parser = IncrementalMarkdownParser(
           engine: engine,
         );
         for (final String text in <String>[source, withFootnote]) {
-          final (MarkdownDocument doc, int parsed) = countFoldSplitGroupLookups(
-            () => engine.parse(text),
-          );
-          expect(parsed, 0, reason: '$preset parse');
+          final MarkdownDocument doc = engine.parse(text);
+          expect(doc.blocks.any(hasHtmlRunAttachment), isFalse);
           expect(doc.outline, isNotEmpty);
           for (final (String from, String to) in <(String, String)>[
             ('Body paragraph one.', 'Body paragraph *one* edited.'),
@@ -695,19 +689,18 @@ void main() {
             ('Last paragraph.', '# Title\n\nLast paragraph.'),
           ]) {
             final edit = replace(text, from, to);
-            final (
-              IncrementalParseResult result,
-              int edited,
-            ) = countFoldSplitGroupLookups(
-              () => parser.parseIncremental(
-                edit.next,
-                previousDocument: doc,
-                editStartOffset: edit.start,
-                editOldEndOffset: edit.oldEnd,
-                editNewEndOffset: edit.newEnd,
-              ),
+            final IncrementalParseResult result = parser.parseIncremental(
+              edit.next,
+              previousDocument: doc,
+              editStartOffset: edit.start,
+              editOldEndOffset: edit.oldEnd,
+              editNewEndOffset: edit.newEnd,
             );
-            expect(edited, 0, reason: '$preset edit "$from"');
+            expect(
+              result.document.blocks.any(hasHtmlRunAttachment),
+              isFalse,
+              reason: '$preset edit "$from"',
+            );
             expect(
               result.document.toHtml(),
               engine.parse(edit.next).toHtml(),
@@ -721,10 +714,7 @@ void main() {
       // full reparse whose blocks are reconciled with the previous
       // document's, and the document the reconciled blocks make stands for
       // a Markdown layer only under resolveHtml.
-      // Mutation: write the reconciled blocks back into a Markdown layer
-      // whatever the options (red: the reparse looks up every block the
-      // reconciliation rebuilt).
-      test('$preset: a full reparse looks up no split group', () {
+      test('$preset: a full reparse binds no run attachment', () {
         expect(options.resolveHtml, isFalse);
         final MarkdownEngine engine = MarkdownEngine(defaultOptions: options);
         final IncrementalMarkdownParser parser = IncrementalMarkdownParser(
@@ -743,21 +733,20 @@ void main() {
           ('[^n]: A note.', '[^n]: A rewritten note.'),
         ]) {
           final edit = replace(withFootnote, from, to);
-          final (
-            IncrementalParseResult result,
-            int lookups,
-          ) = countFoldSplitGroupLookups(
-            () => parser.parseIncremental(
-              edit.next,
-              previousDocument: previous,
-              options: options,
-              editStartOffset: edit.start,
-              editOldEndOffset: edit.oldEnd,
-              editNewEndOffset: edit.newEnd,
-            ),
+          final IncrementalParseResult result = parser.parseIncremental(
+            edit.next,
+            previousDocument: previous,
+            options: options,
+            editStartOffset: edit.start,
+            editOldEndOffset: edit.oldEnd,
+            editNewEndOffset: edit.newEnd,
           );
           expect(fellBackToFullParse(result), isTrue);
-          expect(lookups, 0, reason: '$preset reparse "$from"');
+          expect(
+            result.document.blocks.any(hasHtmlRunAttachment),
+            isFalse,
+            reason: '$preset reparse "$from"',
+          );
           expect(
             result.document.toHtml(),
             engine.parse(edit.next).toHtml(),
@@ -767,11 +756,10 @@ void main() {
       });
     }
 
-    // The counter's positive control: under resolveHtml, in a document whose
-    // raw tags all close in their own block, a heading edit rebuilds the
-    // headings for their slugs, and the rebuilt blocks carry the split
-    // groups recorded on the blocks they stand for.
-    test('github: a heading edit looks up the blocks it rebuilt', () {
+    // Under resolveHtml, in a document whose raw tags all close in their own
+    // block, a heading edit rebuilds the headings for their slugs, and the
+    // rebuilt blocks carry their split groups.
+    test('github: a heading edit keeps the split blocks of the rest', () {
       const MarkdownOptions options = MarkdownOptions.github();
       final MarkdownEngine engine = MarkdownEngine(defaultOptions: options);
       final IncrementalMarkdownParser parser = IncrementalMarkdownParser(
@@ -782,19 +770,13 @@ void main() {
       final MarkdownDocument doc = engine.parse(text);
       expect(doc.outline, isNotEmpty);
       final edit = replace(text, '## Section', '# Title');
-      final (
-        IncrementalParseResult result,
-        int edited,
-      ) = countFoldSplitGroupLookups(
-        () => parser.parseIncremental(
-          edit.next,
-          previousDocument: doc,
-          editStartOffset: edit.start,
-          editOldEndOffset: edit.oldEnd,
-          editNewEndOffset: edit.newEnd,
-        ),
+      final IncrementalParseResult result = parser.parseIncremental(
+        edit.next,
+        previousDocument: doc,
+        editStartOffset: edit.start,
+        editOldEndOffset: edit.oldEnd,
+        editNewEndOffset: edit.newEnd,
       );
-      expect(edited, greaterThan(0));
       expect(result.document.toHtml(), engine.parse(edit.next).toHtml());
     });
   });

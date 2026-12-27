@@ -41,6 +41,8 @@ import 'text_source_map.dart';
 import 'unicode.dart';
 import 'url_utils.dart' show percentEncodeHrefFragment, writeEscapedHtml;
 
+export 'ast.dart' show headingOutlineTextOf, headingSlugTextOf;
+
 /// The fragment an [HtmlBlockNode] stands for: resolved
 /// ([ResolvedHtmlFragment]), or resolved when it is first read
 /// ([DeferredHtmlFragment]).
@@ -377,89 +379,6 @@ bool htmlRestFollowsFragment(ResolvedHtmlFragment fragment) {
   final List<MarkdownBlockNode> kept = fragment.blocks;
   return kept.isEmpty ||
       !(htmlInheritedContextOf(kept.last)?.restOmitted ?? false);
-}
-
-@immutable
-final class _HeadingTextMeta {
-  const _HeadingTextMeta({this.slugText, this.outlineText});
-
-  final String? slugText;
-  final String? outlineText;
-}
-
-bool _anyHeadingSlugTextWritten = false;
-final Expando<_HeadingTextMeta> _headingTextMetaExpando =
-    Expando<_HeadingTextMeta>('HeadingTextMeta');
-
-/// Package-internal reader returning the slug base text attached to
-/// [heading]'s [MarkdownBlockNode.contentIdentity], or `null` when
-/// [HeadingNode.text] is itself the slug base.
-///
-/// A heading group's base is the text of its whole element; under
-/// [MarkdownSlugStyle.github] a heading whose text differs from what GitHub
-/// slugs ([githubHeadingSlugTextOf]: an image's alt text, an emoji written as
-/// a shortcode) carries GitHub's text.
-@pragma('vm:prefer-inline')
-String? headingSlugTextOf(HeadingNode heading) {
-  if (!_anyHeadingSlugTextWritten) {
-    return null;
-  }
-  try {
-    return _headingTextMetaExpando[heading.contentIdentity]?.slugText;
-  } on ArgumentError {
-    return null;
-  }
-}
-
-/// Package-internal reader returning the readable whole-element outline label
-/// attached to [heading]'s [MarkdownBlockNode.contentIdentity], or `null` when
-/// [HeadingNode.text] is used directly.
-@pragma('vm:prefer-inline')
-String? headingOutlineTextOf(HeadingNode heading) {
-  if (!_anyHeadingSlugTextWritten) {
-    return null;
-  }
-  try {
-    return _headingTextMetaExpando[heading.contentIdentity]?.outlineText;
-  } on ArgumentError {
-    return null;
-  }
-}
-
-/// Package-internal writer binding [slugText] and [outlineText] to [heading]'s
-/// [MarkdownBlockNode.contentIdentity].
-void attachHeadingTextMeta(
-  HeadingNode heading, {
-  String? slugText,
-  String? outlineText,
-}) {
-  if (slugText == null && outlineText == null) {
-    return;
-  }
-  _anyHeadingSlugTextWritten = true;
-  _headingTextMetaExpando[heading.contentIdentity] = _HeadingTextMeta(
-    slugText: slugText,
-    outlineText: outlineText,
-  );
-}
-
-/// Package-internal helper copying any attached slug base and outline label
-/// from [source] to [target] when their identities differ.
-@pragma('vm:prefer-inline')
-void carryHeadingSlugText(HeadingNode source, HeadingNode target) {
-  if (!_anyHeadingSlugTextWritten ||
-      identical(source.contentIdentity, target.contentIdentity)) {
-    return;
-  }
-  try {
-    final _HeadingTextMeta? meta =
-        _headingTextMetaExpando[source.contentIdentity];
-    if (meta != null) {
-      _headingTextMetaExpando[target.contentIdentity] = meta;
-    }
-  } on ArgumentError {
-    return;
-  }
 }
 
 /// Follows a child-index [path] from [rootBlocks] (through
@@ -4923,30 +4842,63 @@ final class _HtmlAstBuilder {
     );
   }
 
-  void _attachActiveContext(
-    MarkdownBlockNode block, {
+  /// [block] under the wrappers and the heading level the conversion stands
+  /// in: [block] itself when it stands in none.
+  @useResult
+  T _withActiveContext<T extends MarkdownBlockNode>(
+    T block, {
     bool endsHeadingGroup = false,
   }) {
     if (!_resolveHtml) {
-      return;
+      return block;
     }
     if (_activeWrappers.isEmpty &&
         _activeHeadingLevel == null &&
         !endsHeadingGroup) {
-      return;
+      return block;
     }
-    attachHtmlInheritedContext(
+    return _standsFor(
       block,
-      HtmlInheritedContext(
-        wrappers: _activeWrappers.isEmpty
-            ? const <HtmlWrapperEntry>[]
-            : freezeFreshList<HtmlWrapperEntry>(
-                List<HtmlWrapperEntry>.of(_activeWrappers),
-              ),
-        headingLevel: _activeHeadingLevel,
-        endsHeadingGroup: endsHeadingGroup,
+      attachHtmlInheritedContext(
+        block,
+        HtmlInheritedContext(
+          wrappers: _activeWrappers.isEmpty
+              ? const <HtmlWrapperEntry>[]
+              : freezeFreshList<HtmlWrapperEntry>(
+                  List<HtmlWrapperEntry>.of(_activeWrappers),
+                ),
+          headingLevel: _activeHeadingLevel,
+          endsHeadingGroup: endsHeadingGroup,
+        ),
       ),
     );
+  }
+
+  /// [copy], a copy of [block] holding other facts, in [block]'s place in
+  /// what the conversion records of its nodes: the element a heading came
+  /// from and the units of a fold conversion.
+  T _standsFor<T extends MarkdownBlockNode>(MarkdownBlockNode block, T copy) {
+    if (identical(block, copy)) {
+      return copy;
+    }
+    if (block is HeadingNode) {
+      _moveHeadingBinding(block, copy);
+    }
+    if (_foldUnits?.contains(block) ?? false) {
+      _foldUnits!.add(copy);
+    }
+    return copy;
+  }
+
+  void _moveHeadingBinding(MarkdownBlockNode source, MarkdownBlockNode target) {
+    final Map<Object, HtmlElement>? bindings = _headingElementByIdentity;
+    if (bindings != null &&
+        !identical(source.contentIdentity, target.contentIdentity)) {
+      final HtmlElement? elem = bindings.remove(source.contentIdentity);
+      if (elem != null) {
+        bindings[target.contentIdentity] = elem;
+      }
+    }
   }
 
   void _attachActiveContextRange(
@@ -4964,7 +4916,7 @@ final class _HtmlAstBuilder {
     }
     for (int i = startIndex; i < out.length; i++) {
       final bool isLast = i == out.length - 1;
-      _attachActiveContext(
+      out[i] = _withActiveContext(
         out[i],
         endsHeadingGroup: endsHeadingGroupOnLast && isLast,
       );
@@ -4978,16 +4930,11 @@ final class _HtmlAstBuilder {
         elem;
   }
 
-  void _carryHeadingMetadata(HeadingNode source, HeadingNode target) {
-    carryHeadingSlugText(source, target);
-    final Map<Object, HtmlElement>? bindings = _headingElementByIdentity;
-    if (bindings != null &&
-        !identical(source.contentIdentity, target.contentIdentity)) {
-      final HtmlElement? elem = bindings.remove(source.contentIdentity);
-      if (elem != null) {
-        bindings[target.contentIdentity] = elem;
-      }
-    }
+  @useResult
+  HeadingNode _carryHeadingMetadata(HeadingNode source, HeadingNode target) {
+    final HeadingNode carried = carryHeadingSlugText(source, target);
+    _moveHeadingBinding(source, carried);
+    return carried;
   }
 
   /// Whether [prev] and [next], adjacent texts, read as one text: never a
@@ -5155,12 +5102,12 @@ final class _HtmlAstBuilder {
       mapInfo.entityEdits,
       mapInfo.exactWrittenMatch,
     ).span;
-    final MathBlockNode mathBlock = createFrozenMathBlockNode(
+    MathBlockNode mathBlock = createFrozenMathBlockNode(
       blockId: _nextNestedBlockId(idPrefix),
       latex: matched.latex,
       span: mathSpan,
     );
-    _attachActiveContext(mathBlock);
+    mathBlock = _withActiveContext(mathBlock);
     return mathBlock;
   }
 
@@ -5570,7 +5517,7 @@ final class _HtmlAstBuilder {
         _withBlockId(rawBlocks[idx], '$parentBlockId-h$idx'),
     ];
     if (_stopped && _resolveHtml) {
-      _attachRest(renamed.last);
+      renamed.last = _withRest(renamed.last);
     }
     List<MarkdownBlockNode> blocks = _freezeBlocks(renamed);
     if (_hasCustomHeadingSlugs &&
@@ -5580,7 +5527,7 @@ final class _HtmlAstBuilder {
         blocks,
         options,
         HeadingSlugGenerator(style: options.headingSlugStyle),
-        onHeadingRebuilt: _carryHeadingMetadata,
+        onHeadingRebuilt: _moveHeadingBinding,
       );
     }
     final List<({HtmlElement element, List<int> path})> headingBindings =
@@ -5599,24 +5546,27 @@ final class _HtmlAstBuilder {
     );
   }
 
-  /// Records on [block], the last top-level block of a conversion a budget
-  /// stopped, that the rest of the conversion is omitted, keeping the rest
-  /// of its inherited context.
+  /// [block], the last top-level block of a conversion a budget stopped,
+  /// recording that the rest of the conversion is omitted, with the rest of
+  /// its inherited context as it is.
   ///
-  /// [block] is an instance this conversion built, its own content identity
-  /// whose hash no one has read, so the rest takes part in its equality
-  /// and content hash, and every rebuild that carries its context carries
-  /// the rest. The conversion of a fragment, of a split open Markdown block
-  /// and of a GFM table cell's blocks each records it so.
-  void _attachRest(MarkdownBlockNode block) {
+  /// The rest takes part in the block's equality and content hash, and every
+  /// rebuild that carries its context carries the rest. The conversion of a
+  /// fragment, of a split open Markdown block and of a GFM table cell's
+  /// blocks each records it so.
+  @useResult
+  MarkdownBlockNode _withRest(MarkdownBlockNode block) {
     final HtmlInheritedContext? prev = htmlInheritedContextOf(block);
-    attachHtmlInheritedContext(
+    return _standsFor(
       block,
-      HtmlInheritedContext(
-        wrappers: prev?.wrappers ?? const <HtmlWrapperEntry>[],
-        headingLevel: prev?.headingLevel,
-        endsHeadingGroup: prev?.endsHeadingGroup ?? false,
-        restOmitted: true,
+      attachHtmlInheritedContext(
+        block,
+        HtmlInheritedContext(
+          wrappers: prev?.wrappers ?? const <HtmlWrapperEntry>[],
+          headingLevel: prev?.headingLevel,
+          endsHeadingGroup: prev?.endsHeadingGroup ?? false,
+          restOmitted: true,
+        ),
       ),
     );
   }
@@ -5725,9 +5675,10 @@ final class _HtmlAstBuilder {
         children: node.children,
       ),
       HeadingNode() => () {
-        final HeadingNode next = rebindFrozenHeadingNode(node, blockId: newId);
-        _carryHeadingMetadata(node, next);
-        return next;
+        return _carryHeadingMetadata(
+          node,
+          rebindFrozenHeadingNode(node, blockId: newId),
+        );
       }(),
       CodeBlockNode() => createFrozenCodeBlockNode(
         blockId: newId,
@@ -5796,7 +5747,9 @@ final class _HtmlAstBuilder {
       FootnoteDefinitionNode() ||
       FootnoteSectionNode() => node,
     };
-    return identical(rebuilt, node) ? node : carryRunAttachment(node, rebuilt);
+    return identical(rebuilt, node)
+        ? node
+        : _standsFor(rebuilt, carryRunAttachment(node, rebuilt));
   }
 
   void _flushPendingInlinesTo(
@@ -5866,12 +5819,12 @@ final class _HtmlAstBuilder {
       return;
     }
     final List<MarkdownInlineNode> wrapped = _applyActiveWrappers(normalized);
-    final ParagraphNode para = createAnonymousParagraphNode(
+    ParagraphNode para = createAnonymousParagraphNode(
       blockId: _nextNestedBlockId(idPrefix),
       children: wrapped,
       span: span,
     );
-    _attachActiveContext(para);
+    para = _withActiveContext(para);
     out.add(para);
     if (touchedFootnote) {
       _noteFootnoteAt(out, beforeFlush, emitted: true);
@@ -7418,8 +7371,8 @@ final class _HtmlAstBuilder {
         case TableNode():
           final TableNode? table = _convertTable(elem, idPrefix: idPrefix);
           if (table != null) {
-            final MarkdownBlockNode bound = _withBlockId(table, block.blockId);
-            _attachActiveContext(bound);
+            MarkdownBlockNode bound = _withBlockId(table, block.blockId);
+            bound = _withActiveContext(bound);
             parts.add(bound);
           }
         case DefinitionListNode():
@@ -7482,8 +7435,8 @@ final class _HtmlAstBuilder {
       (_foldOriginals ??= Set<MarkdownBlockNode>.identity()).add(block);
       return block;
     }
-    final MarkdownBlockNode fresh = _freshFoldCopy(block, wrap: true);
-    _attachActiveContext(fresh);
+    MarkdownBlockNode fresh = _freshFoldCopy(block, wrap: true);
+    fresh = _withActiveContext(fresh);
     return fresh;
   }
 
@@ -7530,8 +7483,7 @@ final class _HtmlAstBuilder {
           block,
           children: inlines(block.children),
         );
-        carryHeadingSlugText(block, next);
-        return next;
+        return carryHeadingSlugText(block, next);
       }(),
       CodeBlockNode() => createFrozenCodeBlockNode(
         blockId: block.blockId,
@@ -7648,7 +7600,7 @@ final class _HtmlAstBuilder {
         );
         final HeadingNode carried = carryRunAttachment(node, created);
         final HtmlInheritedContext? prev = htmlInheritedContextOf(node);
-        attachHtmlInheritedContext(
+        return attachHtmlInheritedContext(
           carried,
           HtmlInheritedContext(
             wrappers: prev != null && prev.wrappers.isNotEmpty
@@ -7659,7 +7611,6 @@ final class _HtmlAstBuilder {
             restOmitted: prev?.restOmitted ?? false,
           ),
         );
-        return carried;
       }
       if (node is! HtmlBlockNode) {
         return rebuildContainerBlock(node, walkBlock, raw: false);
@@ -7737,13 +7688,18 @@ final class _HtmlAstBuilder {
     );
   }
 
-  /// Records the active wrapper chain on [node] when the fold rebuilt it.
-  void _attachFoldContext(MarkdownBlockNode node, MarkdownBlockNode block) {
+  /// [node] under the active wrapper chain when the fold rebuilt it from
+  /// [block], or [block] itself.
+  @useResult
+  T _withFoldContext<T extends MarkdownBlockNode>(
+    T node,
+    MarkdownBlockNode block,
+  ) {
     if (identical(node, block)) {
       (_foldOriginals ??= Set<MarkdownBlockNode>.identity()).add(node);
-      return;
+      return node;
     }
-    _attachActiveContext(node);
+    return _withActiveContext(node);
   }
 
   /// The children [elem], a block quote's or alert's element, maps to after
@@ -7823,8 +7779,7 @@ final class _HtmlAstBuilder {
               span: span,
             );
     }
-    _attachFoldContext(node, quote);
-    return node;
+    return _withFoldContext(node, quote);
   }
 
   /// The footnote section [elem] maps to: its definitions before the run,
@@ -7874,8 +7829,7 @@ final class _HtmlAstBuilder {
             definitions: freezeFreshList<FootnoteDefinitionNode>(definitions),
             span: _foldSpanOf(section, elem),
           );
-    _attachFoldContext(node, section);
-    return node;
+    return _withFoldContext(node, section);
   }
 
   /// The definition [elem], the element [definition]'s start tag opened,
@@ -7928,7 +7882,7 @@ final class _HtmlAstBuilder {
     );
     final bool ordered =
         _enclosingListOrdered.isNotEmpty && _enclosingListOrdered.last;
-    final ListNode list = createFrozenListNode(
+    ListNode list = createFrozenListNode(
       blockId: _nextNestedBlockId(idPrefix),
       ordered: ordered,
       start: 1,
@@ -7937,7 +7891,7 @@ final class _HtmlAstBuilder {
       items: freezeFreshList<ListItemNode>(<ListItemNode>[next]),
       span: next.span,
     );
-    _attachActiveContext(list);
+    list = _withActiveContext(list);
     return list;
   }
 
@@ -8158,8 +8112,7 @@ final class _HtmlAstBuilder {
             items: freezeFreshList<ListItemNode>(items),
             span: _foldSpanOf(list, elem),
           );
-    _attachFoldContext(node, list);
-    return node;
+    return _withFoldContext(node, list);
   }
 
   /// The paragraph an open paragraph's element [elem] maps to (rule 3): the
@@ -8190,14 +8143,14 @@ final class _HtmlAstBuilder {
       mapped,
     );
     final SourceSpan span = _foldSpanTo(block, end);
-    final ParagraphNode node = inlines.isEmpty
+    ParagraphNode node = inlines.isEmpty
         ? createEmptyParagraphNode(blockId: block.blockId, span: span)
         : createFrozenParagraphNode(
             blockId: block.blockId,
             children: _applyActiveWrappers(inlines),
             span: span,
           );
-    _attachActiveContext(node);
+    node = _withActiveContext(node);
     return node;
   }
 
@@ -8238,7 +8191,7 @@ final class _HtmlAstBuilder {
     final ({String slugText, String? outlineText})? groupText = hasBlocks
         ? _headingElementText(elem, wantOutline: true)
         : null;
-    final HeadingNode heading = _buildHeadingNode(
+    HeadingNode heading = _buildHeadingNode(
       elem: elem,
       level: block.level,
       inlines: inlines,
@@ -8249,7 +8202,7 @@ final class _HtmlAstBuilder {
       wholeElementSlugText: groupText?.slugText,
       wholeElementOutlineText: groupText?.outlineText,
     );
-    _attachActiveContext(heading);
+    heading = _withActiveContext(heading);
     out.add(heading);
     if (split == elem.children.length || _stopped) {
       return;
@@ -8289,24 +8242,26 @@ final class _HtmlAstBuilder {
     required int level,
     required List<HtmlWrapperEntry> wrappers,
   }) {
-    final MarkdownBlockNode copy = carryRunAttachment(
-      block,
-      _freshFoldCopy(block, wrap: false),
-    );
-    if (block is HeadingNode) {
-      _carryHeadingMetadata(block, copy as HeadingNode);
-    }
-    if (_foldUnits?.contains(block) ?? false) {
-      _foldUnits!.add(copy);
-    }
-    attachHtmlInheritedContext(
-      copy,
+    final MarkdownBlockNode fresh = _freshFoldCopy(block, wrap: false);
+    final MarkdownBlockNode copy = attachHtmlInheritedContext(
+      carryRunAttachment(
+        block,
+        block is HeadingNode
+            ? carryHeadingSlugText(block, fresh as HeadingNode)
+            : fresh,
+      ),
       HtmlInheritedContext(
         wrappers: htmlInheritedContextOf(block)?.wrappers ?? wrappers,
         headingLevel: level,
         endsHeadingGroup: true,
       ),
     );
+    if (block is HeadingNode) {
+      _moveHeadingBinding(block, copy);
+    }
+    if (_foldUnits?.contains(block) ?? false) {
+      _foldUnits!.add(copy);
+    }
     return copy;
   }
 
@@ -8435,8 +8390,7 @@ final class _HtmlAstBuilder {
             ...block.children,
           ]),
         );
-        _carryHeadingMetadata(block, next);
-        return next;
+        return _carryHeadingMetadata(block, next);
       }(),
       AlignedBlockNode() => () {
         final List<MarkdownBlockNode> children = block.children;
@@ -8667,7 +8621,9 @@ final class _HtmlAstBuilder {
       FootnoteDefinitionNode() ||
       FootnoteSectionNode() => null,
     };
-    return rebuilt == null ? null : carryRunAttachment(block, rebuilt);
+    return rebuilt == null
+        ? null
+        : _standsFor(rebuilt, carryRunAttachment(block, rebuilt));
   }
 
   /// [span] of the first node of a split open block, starting where the
@@ -8880,7 +8836,7 @@ final class _HtmlAstBuilder {
     )) {
       return;
     }
-    final AlignedBlockNode wrapper = _alignedByAttribute(
+    AlignedBlockNode wrapper = _alignedByAttribute(
       align: TableAlignment.none,
       children: _freezeBlocks(converted),
       span: _spanForElement(elem),
@@ -8890,7 +8846,7 @@ final class _HtmlAstBuilder {
           : AlignedBlockScope.container,
       direction: direction,
     );
-    _attachActiveContext(wrapper);
+    wrapper = _withActiveContext(wrapper);
     out.add(wrapper);
   }
 
@@ -8906,11 +8862,11 @@ final class _HtmlAstBuilder {
       if (!_admitBlock()) {
         return;
       }
-      final ThematicBreakNode hr = createFrozenThematicBreakNode(
+      ThematicBreakNode hr = createFrozenThematicBreakNode(
         blockId: _nextNestedBlockId(idPrefix),
         span: elemSpan,
       );
-      _attachActiveContext(hr);
+      hr = _withActiveContext(hr);
       out.add(hr);
       return;
     }
@@ -8927,7 +8883,7 @@ final class _HtmlAstBuilder {
       if (!_admitBlock()) {
         return;
       }
-      final CodeBlockNode code = createFrozenCodeBlockNode(
+      CodeBlockNode code = createFrozenCodeBlockNode(
         blockId: _nextNestedBlockId(idPrefix),
         literal: literal,
         info: language ?? '',
@@ -8935,15 +8891,15 @@ final class _HtmlAstBuilder {
         barePre: !_holdsCodeElement(elem),
         span: elemSpan,
       );
-      _attachActiveContext(code);
+      code = _withActiveContext(code);
       out.add(code);
       return;
     }
 
     if (tag == 'table') {
-      final TableNode? table = _convertTable(elem, idPrefix: idPrefix);
+      TableNode? table = _convertTable(elem, idPrefix: idPrefix);
       if (table != null) {
-        _attachActiveContext(table);
+        table = _withActiveContext(table);
         out.add(table);
       }
       return;
@@ -8964,12 +8920,9 @@ final class _HtmlAstBuilder {
     }
 
     if (tag == 'li') {
-      final ListNode? list = _convertStandaloneListItem(
-        elem,
-        idPrefix: idPrefix,
-      );
+      ListNode? list = _convertStandaloneListItem(elem, idPrefix: idPrefix);
       if (list != null) {
-        _attachActiveContext(list);
+        list = _withActiveContext(list);
         out.add(list);
       }
       return;
@@ -8987,23 +8940,20 @@ final class _HtmlAstBuilder {
       )) {
         return;
       }
-      final BlockQuoteNode quoteNode = createFrozenBlockQuoteNode(
+      BlockQuoteNode quoteNode = createFrozenBlockQuoteNode(
         blockId: _nextNestedBlockId(idPrefix),
         children: children,
         span: elemSpan,
       );
-      _attachActiveContext(quoteNode);
+      quoteNode = _withActiveContext(quoteNode);
       out.add(quoteNode);
       return;
     }
 
     if (tag == 'details') {
-      final DetailsBlockNode? details = _convertDetails(
-        elem,
-        idPrefix: idPrefix,
-      );
+      DetailsBlockNode? details = _convertDetails(elem, idPrefix: idPrefix);
       if (details != null) {
-        _attachActiveContext(details);
+        details = _withActiveContext(details);
         out.add(details);
       }
       return;
@@ -9011,12 +8961,9 @@ final class _HtmlAstBuilder {
 
     if (tag == 'figure') {
       if (!_resolveHtml || keepsHtmlElement(options, 'figure')) {
-        final FigureBlockNode? figure = _convertFigure(
-          elem,
-          idPrefix: idPrefix,
-        );
+        FigureBlockNode? figure = _convertFigure(elem, idPrefix: idPrefix);
         if (figure != null) {
-          _attachActiveContext(figure);
+          figure = _withActiveContext(figure);
           out.add(figure);
         }
         return;
@@ -9080,7 +9027,7 @@ final class _HtmlAstBuilder {
           hasContent: headingInlines.isNotEmpty,
           keptEmpty: true,
         )) {
-          final HeadingNode headingNode = _buildHeadingNode(
+          HeadingNode headingNode = _buildHeadingNode(
             elem: elem,
             level: level,
             inlines: headingInlines,
@@ -9090,7 +9037,7 @@ final class _HtmlAstBuilder {
             wholeElementSlugText: headingText.slugText,
             wholeElementOutlineText: headingText.outlineText,
           );
-          _attachActiveContext(headingNode);
+          headingNode = _withActiveContext(headingNode);
           groupBlocks.add(headingNode);
         }
         final List<HtmlNode> restNodes = elem.children.sublist(splitIndex);
@@ -9129,7 +9076,7 @@ final class _HtmlAstBuilder {
             return;
           }
           // The group is a kept element with no node of its own.
-          final AlignedBlockNode aligned = _alignedByAttribute(
+          AlignedBlockNode aligned = _alignedByAttribute(
             align: align,
             children: _freezeBlocks(groupBlocks),
             span: elemSpan,
@@ -9137,7 +9084,7 @@ final class _HtmlAstBuilder {
             scope: AlignedBlockScope.container,
             direction: direction,
           );
-          _attachActiveContext(aligned);
+          aligned = _withActiveContext(aligned);
           out.add(aligned);
           return;
         }
@@ -9165,7 +9112,7 @@ final class _HtmlAstBuilder {
           span: elemSpan,
           idPrefix: idPrefix,
         );
-        _attachActiveContext(headingNode);
+        headingNode = _withActiveContext(headingNode);
       }
       if (alignSlot != null) {
         if (!_keepBlockContainer(
@@ -9174,7 +9121,7 @@ final class _HtmlAstBuilder {
         )) {
           return;
         }
-        final AlignedBlockNode aligned = _alignedByAttribute(
+        AlignedBlockNode aligned = _alignedByAttribute(
           align: align,
           children: _freezeBlocks(<MarkdownBlockNode>[headingNode!]),
           span: elemSpan,
@@ -9184,7 +9131,7 @@ final class _HtmlAstBuilder {
               : AlignedBlockScope.div,
           direction: direction,
         );
-        _attachActiveContext(aligned);
+        aligned = _withActiveContext(aligned);
         out.add(aligned);
         return;
       }
@@ -9224,7 +9171,7 @@ final class _HtmlAstBuilder {
         // in a block of its own, known only once they are built: it takes
         // its slot after them, and they stay bare when it gets none.
         if (alignSlot == null && children.length > 1 && _admitBlock()) {
-          final AlignedBlockNode aligned = createFrozenAlignedBlockNode(
+          AlignedBlockNode aligned = createFrozenAlignedBlockNode(
             blockId: _nextNestedBlockId(idPrefix),
             alignment: TableAlignment.left,
             children: children,
@@ -9233,7 +9180,7 @@ final class _HtmlAstBuilder {
             scope: AlignedBlockScope.div,
             direction: HtmlDirection.none,
           );
-          _attachActiveContext(aligned);
+          aligned = _withActiveContext(aligned);
           converted = _freezeBlocks(<MarkdownBlockNode>[aligned]);
         } else {
           converted = children;
@@ -9256,7 +9203,7 @@ final class _HtmlAstBuilder {
           hasContent: normalized.isNotEmpty,
           keptEmpty: _resolveHtml,
         )) {
-          final ParagraphNode para = normalized.isEmpty
+          ParagraphNode para = normalized.isEmpty
               ? createEmptyParagraphNode(
                   blockId: _nextNestedBlockId(idPrefix),
                   span: elemSpan,
@@ -9266,7 +9213,7 @@ final class _HtmlAstBuilder {
                   children: _applyActiveWrappers(normalized),
                   span: elemSpan,
                 );
-          _attachActiveContext(para);
+          para = _withActiveContext(para);
           converted = _freezeBlocks(<MarkdownBlockNode>[para]);
         } else {
           converted = emptyFrozenBlockList;
@@ -9279,7 +9226,7 @@ final class _HtmlAstBuilder {
         )) {
           return;
         }
-        final AlignedBlockNode aligned = _alignedByAttribute(
+        AlignedBlockNode aligned = _alignedByAttribute(
           align: align,
           children: converted,
           span: elemSpan,
@@ -9289,7 +9236,7 @@ final class _HtmlAstBuilder {
               : AlignedBlockScope.div,
           direction: direction,
         );
-        _attachActiveContext(aligned);
+        aligned = _withActiveContext(aligned);
         out.add(aligned);
         return;
       }
@@ -9312,7 +9259,7 @@ final class _HtmlAstBuilder {
         )) {
           return;
         }
-        final AlignedBlockNode aligned = createFrozenAlignedBlockNode(
+        AlignedBlockNode aligned = createFrozenAlignedBlockNode(
           blockId: _nextNestedBlockId(idPrefix),
           alignment: TableAlignment.center,
           isCenterTag: true,
@@ -9325,7 +9272,7 @@ final class _HtmlAstBuilder {
               : AlignedBlockScope.div,
           direction: _blockDirection(elem),
         );
-        _attachActiveContext(aligned);
+        aligned = _withActiveContext(aligned);
         out.add(aligned);
         return;
       }
@@ -9349,7 +9296,7 @@ final class _HtmlAstBuilder {
       )) {
         return;
       }
-      final AlignedBlockNode divBlock = createFrozenAlignedBlockNode(
+      AlignedBlockNode divBlock = createFrozenAlignedBlockNode(
         blockId: _nextNestedBlockId(idPrefix),
         alignment: align,
         hasExplicitAlign: align != TableAlignment.none,
@@ -9360,7 +9307,7 @@ final class _HtmlAstBuilder {
         span: elemSpan,
         children: children,
       );
-      _attachActiveContext(divBlock);
+      divBlock = _withActiveContext(divBlock);
       out.add(divBlock);
       return;
     }
@@ -9381,13 +9328,13 @@ final class _HtmlAstBuilder {
       )) {
         return;
       }
-      final AlignedBlockNode alignedNode = _alignedByAttribute(
+      AlignedBlockNode alignedNode = _alignedByAttribute(
         align: align,
         children: children,
         span: elemSpan,
         idPrefix: idPrefix,
       );
-      _attachActiveContext(alignedNode);
+      alignedNode = _withActiveContext(alignedNode);
       out.add(alignedNode);
       return;
     }
@@ -10759,7 +10706,7 @@ final class _HtmlAstBuilder {
           _closeContainer(slot),
           hasContent: capBlocks.isNotEmpty,
         )) {
-          final AlignedBlockNode wrapper = _alignedByAttribute(
+          AlignedBlockNode wrapper = _alignedByAttribute(
             align: TableAlignment.none,
             children: capBlocks,
             span: _spanForElement(captionElem),
@@ -10767,7 +10714,7 @@ final class _HtmlAstBuilder {
             scope: AlignedBlockScope.container,
             direction: direction,
           );
-          _attachActiveContext(wrapper);
+          wrapper = _withActiveContext(wrapper);
           captions.add(_freezeBlocks(<MarkdownBlockNode>[wrapper]));
         }
       } else if (cell.placed) {
@@ -14303,8 +14250,7 @@ rebindCarriedHtmlFragmentHeadings(
           span: block.span,
           contentIdentity: block.contentIdentity,
         );
-        carryHeadingSlugText(block, rebound);
-        return rebound;
+        return carryHeadingSlugText(block, rebound);
       }
       if (!headingsStable) {
         allSafe = false;
@@ -14321,8 +14267,7 @@ rebindCarriedHtmlFragmentHeadings(
         span: block.span,
         contentIdentity: headingsStable ? block.contentIdentity : null,
       );
-      carryHeadingSlugText(block, rebound);
-      return rebound;
+      return carryHeadingSlugText(block, rebound);
     }();
     return identical(updated, block)
         ? block
@@ -15486,6 +15431,11 @@ final class _ElementFlow {
   HtmlElement? standsFor;
   ListAncestry? nestedAs;
   _HeadingTextRecord? headingText;
+
+  /// For an element a resumed run copied ([HtmlTreeBuilder.resumeRun]), the
+  /// element it stands for: the element of the run the copy was made from,
+  /// or that element's own origin.
+  HtmlElement? origin;
 }
 
 /// [text] with each run of white space one space, and none at either end.
@@ -16673,19 +16623,12 @@ final class _SkippedRun extends HtmlElement {
   bool get writesMarkers => !removing && !discarded;
 }
 
-/// For an element a resumed run copied ([HtmlTreeBuilder.resumeRun]), the
-/// element it stands for: the element of the run the copy was made from,
-/// or that element's own origin.
-final Expando<HtmlElement> _restoredOrigins = Expando<HtmlElement>(
-  'restored origins',
-);
-
 /// The element [element] stands for across parses: the element a resumed
 /// run's copy was made from, through every copy, or [element] itself. Two
 /// states of a run hold the same open elements when their origins are the
 /// same.
 HtmlElement htmlElementOrigin(HtmlElement element) =>
-    _restoredOrigins[element] ?? element;
+    element._flowFacts?.origin ?? element;
 
 /// A copy of [node] and its subtree moved by [offsetDelta] and [lineDelta]:
 /// a closed subtree of a previous parse's run tree at the offsets of the
@@ -25067,7 +25010,7 @@ final class HtmlTreeBuilder {
       if (mark != null) {
         copy._blockMark = mark;
       }
-      _restoredOrigins[copy] = htmlElementOrigin(element);
+      (copy._flowFacts ??= _ElementFlow()).origin = htmlElementOrigin(element);
       copies[element] = copy;
       element._resumeCopy = copy;
       made.add(copy);
@@ -25203,7 +25146,9 @@ final class HtmlTreeBuilder {
             )
             .._seq = entry._seq
             .._open = false;
-      _restoredOrigins[detached] = htmlElementOrigin(entry);
+      (detached._flowFacts ??= _ElementFlow()).origin = htmlElementOrigin(
+        entry,
+      );
       builder._formatting.add(detached);
     }
     for (final HtmlElement? container in state._containers) {
@@ -27445,20 +27390,18 @@ convertSplitOpenBlockTree(
     blockSpan: blockSpan,
   );
   if (entries.isEmpty) {
-    final ParagraphNode fallback = attachHtmlRunAttachment(
-      createEmptyParagraphNode(
-        blockId: rawBlockId,
-        span: blockSpan,
-        hasRunTree: true,
-      ),
-      HtmlRunAttachment(
+    MarkdownBlockNode fallback = createEmptyParagraphNode(
+      blockId: rawBlockId,
+      span: blockSpan,
+      runAttachment: HtmlRunAttachment(
         runTree: tree,
         startNodeIndex: 0,
         endNodeIndex: sourceNodes.length,
+        splitGroup: FoldSplitGroup(),
       ),
     );
     if (astBuilder._stopped) {
-      astBuilder._attachRest(fallback);
+      fallback = astBuilder._withRest(fallback);
     }
     return (
       blocks: <MarkdownBlockNode>[fallback],
@@ -27471,12 +27414,12 @@ convertSplitOpenBlockTree(
     final ({MarkdownBlockNode block, int startNodeIndex, int endNodeIndex}) e =
         entries[idx];
     final String desiredId = idx == 0 ? rawBlockId : '$rawBlockId-s$idx';
-    final MarkdownBlockNode block = e.block.blockId == desiredId
+    MarkdownBlockNode block = e.block.blockId == desiredId
         ? e.block
         : astBuilder._withBlockId(e.block, desiredId);
     // The last block of a conversion a budget stopped carries the rest.
     if (idx == entries.length - 1 && astBuilder._stopped) {
-      astBuilder._attachRest(block);
+      block = astBuilder._withRest(block);
     }
     final List<({HtmlElement element, List<int> path})> bindings = astBuilder
         ._collectHeadingBindings(<MarkdownBlockNode>[block]);
@@ -27488,6 +27431,7 @@ convertSplitOpenBlockTree(
           startNodeIndex: e.startNodeIndex,
           endNodeIndex: e.endNodeIndex,
           headingBindings: bindings.isEmpty ? null : bindings,
+          splitGroup: idx == 0 ? FoldSplitGroup() : null,
         ),
       ),
     );
@@ -27499,41 +27443,31 @@ convertSplitOpenBlockTree(
   );
 }
 
-final Expando<List<MarkdownInlineNode>> _foldFeedInlines =
-    Expando<List<MarkdownInlineNode>>('fold feed inlines');
+/// The inline list of an open block whose raw tags are paired, holding the
+/// block's inline nodes with its raw tags as [written].
+final class _FedInlineList extends UnmodifiableListView<MarkdownInlineNode> {
+  _FedInlineList(super.paired, this.written);
+
+  final List<MarkdownInlineNode> written;
+}
 
 /// Package-internal: freezes [paired], the fresh inline list an open block
-/// holds once its raw tags are paired, and records for it [original], the
-/// block's inline nodes with its raw tags as written and its text as the text
-/// passes left it. The document stream feeds the block from them
+/// holds once its raw tags are paired, as a list that holds [original] too,
+/// the block's inline nodes with its raw tags as written and its text as the
+/// text passes left it. The document stream feeds the block from them
 /// ([foldFeedInlinesOf]). A block whose raw tags draw nothing holds an empty
 /// list of its own, so that they are found by it too.
 List<MarkdownInlineNode> freezeFedInlines(
   List<MarkdownInlineNode> paired,
   List<MarkdownInlineNode> original,
-) {
-  final List<MarkdownInlineNode> frozen = paired.isEmpty && original.isNotEmpty
-      ? UnmodifiableListView<MarkdownInlineNode>(<MarkdownInlineNode>[])
-      : freezeFreshList(paired);
-  recordFoldFeedInlines(frozen, original);
-  return frozen;
-}
-
-/// Package-internal: records [original] for [paired] as [freezeFedInlines]
-/// does, where [paired] is a list it froze, or a list of the same nodes.
-void recordFoldFeedInlines(
-  List<MarkdownInlineNode> paired,
-  List<MarkdownInlineNode> original,
-) {
-  if (original.isNotEmpty && !identical(paired, original)) {
-    _foldFeedInlines[paired] = original;
-  }
-}
+) => original.isEmpty || identical(paired, original)
+    ? freezeFreshList(paired)
+    : _FedInlineList(paired, original);
 
 /// Package-internal: the inline nodes the document stream feeds for the
 /// inline content of [holder], a paragraph, heading, table cell or
 /// definition group: its nodes with raw tags as written when
-/// [recordFoldFeedInlines] recorded them, moved with [holder] when a later
+/// the list holds them ([freezeFedInlines]), moved with [holder] when a later
 /// parse shifted it, else its children.
 List<MarkdownInlineNode> foldFeedInlinesOfHolder(Object holder) {
   final List<MarkdownInlineNode> own = switch (holder) {
@@ -27554,35 +27488,9 @@ List<MarkdownInlineNode> foldFeedInlinesOfHolder(Object holder) {
   ];
 }
 
-/// The blocks one open block split into when the inline resolver paired
-/// its raw tags alone ([recordFoldSplitGroup]): how many, the block to feed
-/// for them, each fragment's start against the first's and the fragment,
-/// and where the first one started.
-typedef _FoldSplitGroup = ({
-  int size,
-  MarkdownBlockNode feed,
-  List<(int, MarkdownBlockNode)> fragments,
-  int startOffset,
-  int startLine,
-});
-
-/// The split groups keyed on their first fragment, and on its content
-/// identity, which a copy of the fragment an edit moved keeps.
-final Expando<_FoldSplitGroup> _foldSplitGroups = Expando<_FoldSplitGroup>(
-  'fold split groups',
-);
-final Expando<_FoldSplitGroup> _foldSplitGroupsByIdentity =
-    Expando<_FoldSplitGroup>('fold split groups by identity');
-
-/// Whether any split group was recorded, so that a parse without one looks
-/// none up.
-bool _anyFoldSplitGroupRecorded = false;
-
-_FoldSplitGroup? _foldSplitGroupStartedBy(MarkdownBlockNode block) =>
-    _anyFoldSplitGroupRecorded
-    ? _foldSplitGroups[block] ??
-          _foldSplitGroupsByIdentity[block.contentIdentity]
-    : null;
+/// The split group [block] starts, or the fragment it is a copy of started.
+FoldSplitGroup? _foldSplitGroupStartedBy(MarkdownBlockNode block) =>
+    htmlRunAttachmentOf(block)?.splitGroup;
 
 /// Package-internal: whether [block], or the fragment it is a moved copy of,
 /// starts a recorded split group.
@@ -27606,16 +27514,18 @@ bool sharesFoldSplitGroup(MarkdownBlockNode a, MarkdownBlockNode b) =>
   int index,
 ) {
   final MarkdownBlockNode first = siblings[index];
-  final _FoldSplitGroup? own = _foldSplitGroups[first];
-  if (own != null) {
-    return (size: own.size, feed: own.feed);
-  }
-  final _FoldSplitGroup? group =
-      _foldSplitGroupsByIdentity[first.contentIdentity];
-  if (group == null || index + group.size > siblings.length) {
+  final FoldSplitGroup? group = _foldSplitGroupStartedBy(first);
+  if (group == null) {
     return null;
   }
-  for (int k = 0; k < group.size; k++) {
+  final int size = group.fragments.length;
+  if (identical(first, group.fragments[0].$2)) {
+    return (size: size, feed: group.feed);
+  }
+  if (index + size > siblings.length) {
+    return null;
+  }
+  for (int k = 0; k < size; k++) {
     final MarkdownBlockNode fragment = siblings[index + k];
     final (int at, MarkdownBlockNode recorded) = group.fragments[k];
     if (fragment.span.startOffset - first.span.startOffset != at ||
@@ -27629,7 +27539,7 @@ bool sharesFoldSplitGroup(MarkdownBlockNode a, MarkdownBlockNode b) =>
   }
   final int offsetDelta = first.span.startOffset - group.startOffset;
   final int lineDelta = first.span.startLine - group.startLine;
-  return (size: group.size, feed: group.feed.shiftSpan(offsetDelta, lineDelta));
+  return (size: size, feed: group.feed.shiftSpan(offsetDelta, lineDelta));
 }
 
 /// Package-internal: records that [blocks], consecutive in their child list,
@@ -27643,20 +27553,16 @@ void recordFoldSplitGroup(
   List<MarkdownBlockNode> blocks,
   MarkdownBlockNode feed,
 ) {
-  final _FoldSplitGroup group = (
-    size: blocks.length,
-    feed: feed,
-    fragments:
+  final MarkdownBlockNode first = blocks[0];
+  htmlRunAttachmentOf(first)!.splitGroup!
+    ..feed = feed
+    ..startOffset = first.span.startOffset
+    ..startLine = first.span.startLine
+    ..fragments =
         List<(int, MarkdownBlockNode)>.unmodifiable(<(int, MarkdownBlockNode)>[
           for (final MarkdownBlockNode block in blocks)
-            (block.span.startOffset - blocks[0].span.startOffset, block),
-        ]),
-    startOffset: blocks[0].span.startOffset,
-    startLine: blocks[0].span.startLine,
-  );
-  _anyFoldSplitGroupRecorded = true;
-  _foldSplitGroups[blocks[0]] = group;
-  _foldSplitGroupsByIdentity[blocks[0].contentIdentity] = group;
+            (block.span.startOffset - first.span.startOffset, block),
+        ]);
 }
 
 /// Package-internal: the paragraph that is all a definition body [blocks]
@@ -27810,12 +27716,12 @@ void walkFoldBlock(
 }
 
 /// Package-internal: the inline nodes the document stream feeds for
-/// [nodes], an open block's inline content: the nodes [recordFoldFeedInlines]
+/// [nodes], an open block's inline content: the nodes [freezeFedInlines]
 /// recorded, their raw tags as written and their text as the text passes left
 /// it, else [nodes].
 @pragma('vm:prefer-inline')
 List<MarkdownInlineNode> foldFeedInlinesOf(List<MarkdownInlineNode> nodes) =>
-    _foldFeedInlines[nodes] ?? nodes;
+    nodes is _FedInlineList ? nodes.written : nodes;
 
 /// Package-internal: maps [tree], the tree of one run of the document
 /// stream ([HtmlTreeBuilder.endRun]), to the fold-layer nodes that take the
@@ -27943,8 +27849,7 @@ convertFoldRunTree(
           restOmitted: true,
         ),
       );
-      builder._attachRest(rest);
-      blocks = <MarkdownBlockNode>[rest];
+      blocks = <MarkdownBlockNode>[builder._withRest(rest)];
     } else {
       blocks = List<MarkdownBlockNode>.of(blocks);
       MarkdownBlockNode last = blocks.last;
@@ -27953,9 +27858,8 @@ convertFoldRunTree(
       if ((builder._foldOriginals?.contains(last) ?? false) ||
           (builder._foldUnits?.contains(last) ?? false)) {
         last = builder._freshFoldCopy(last, wrap: false);
-        blocks[blocks.length - 1] = last;
       }
-      builder._attachRest(last);
+      blocks[blocks.length - 1] = builder._withRest(last);
     }
   }
   final List<MarkdownBlockNode> frozen = _freezeBlocks(blocks);
@@ -28133,14 +28037,17 @@ resolveOpenTableCellFromTree(
       restOmitted: false,
     );
   }
-  final List<MarkdownBlockNode> cellBlocks = astBuilder._convertBlockChildren(
+  List<MarkdownBlockNode> cellBlocks = astBuilder._convertBlockChildren(
     cellElem.children,
     idPrefix: cellIdPrefix,
   );
   // The cell's last block carries the rest of a conversion a budget
   // stopped.
   if (astBuilder._stopped && cellBlocks.isNotEmpty) {
-    astBuilder._attachRest(cellBlocks.last);
+    cellBlocks = _freezeBlocks(<MarkdownBlockNode>[
+      ...cellBlocks.take(cellBlocks.length - 1),
+      astBuilder._withRest(cellBlocks.last),
+    ]);
   }
   astBuilder._beginInlines(cellSpan);
   final List<MarkdownInlineNode> inlineProjection = astBuilder

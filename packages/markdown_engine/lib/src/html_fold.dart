@@ -709,65 +709,6 @@ final class HtmlRunIndex {
   }
 }
 
-/// Package-internal: records for the blocks of [after] each split group
-/// [before] records ([recordFoldSplitGroup]), at any depth: [after] is
-/// [before] with its blocks rebuilt for their ids (a reconcile's output,
-/// the same blocks in the same places), whose fragments are new instances
-/// with other content identities. A block [after] shares with [before]
-/// keeps its own record. Only a resolution under `resolveHtml` records a
-/// split group, so only one under `resolveHtml` has any to carry.
-void transferFoldSplitGroups(
-  List<MarkdownBlockNode> before,
-  List<MarkdownBlockNode> after,
-) {
-  if (identical(before, after) || before.length != after.length) {
-    return;
-  }
-  for (int i = 0; i < before.length; i++) {
-    final MarkdownBlockNode from = before[i];
-    final MarkdownBlockNode to = after[i];
-    if (identical(from, to)) {
-      continue;
-    }
-    assert(() {
-      _splitGroupLookups.current?.count++;
-      return true;
-    }());
-    final ({int size, MarkdownBlockNode feed})? group = foldSplitGroupAt(
-      before,
-      i,
-    );
-    if (group != null) {
-      // The lists of a moved container hold its blocks where they were
-      // parsed, so the two sides can lie apart.
-      recordFoldSplitGroup(
-        after.sublist(i, i + group.size),
-        group.feed.shiftSpan(
-          to.span.startOffset - from.span.startOffset,
-          to.span.startLine - from.span.startLine,
-        ),
-      );
-    }
-    if (from is HtmlBlockNode &&
-        htmlBlockFragmentSource(from) is DeferredHtmlFragment) {
-      // Its blocks come from its literal alone, which records no group, and
-      // a walk of them would resolve a block a run may take in.
-      continue;
-    }
-    final List<List<MarkdownBlockNode>> fromLists = childBlockListsOf(
-      from,
-    ).toList();
-    final List<List<MarkdownBlockNode>> toLists = childBlockListsOf(
-      to,
-    ).toList();
-    if (fromLists.length == toLists.length) {
-      for (int k = 0; k < fromLists.length; k++) {
-        transferFoldSplitGroups(fromLists[k], toLists[k]);
-      }
-    }
-  }
-}
-
 /// Whether [block] holds raw HTML: an HTML block, an open block, or the
 /// first fragment of one its raw tags split, at any depth. The document
 /// stream's fold reads it for blocks no parser bit covers: a stream's tail,
@@ -878,9 +819,6 @@ List<MarkdownBlockNode> writeBackFoldBlocks(
   List<MarkdownBlockNode> foldBlocks,
 ) {
   if (runIndex.isEmpty) {
-    // The layers are one list: the fold layer's blocks, rebuilt for their
-    // ids, keep the split groups the fold feeds as one block.
-    transferFoldSplitGroups(markdownLayer, foldBlocks);
     return markdownLayer;
   }
   final Int32List origins = foldTopLevelOrigins(runIndex, foldBlocks.length);
@@ -898,7 +836,6 @@ List<MarkdownBlockNode> writeBackFoldBlocks(
   if (out == null) {
     return markdownLayer;
   }
-  transferFoldSplitGroups(markdownLayer, out);
   return freezeFreshList(out);
 }
 
@@ -906,9 +843,6 @@ final DebugCounterSlot<DebugStepCount> _foldWalkedBlocks =
     DebugCounterSlot<DebugStepCount>();
 
 final DebugCounterSlot<DebugStepCount> _foldSnapshotsTaken =
-    DebugCounterSlot<DebugStepCount>();
-
-final DebugCounterSlot<DebugStepCount> _splitGroupLookups =
     DebugCounterSlot<DebugStepCount>();
 
 final DebugCounterSlot<DebugStepCount> _runNodeBindings =
@@ -972,17 +906,6 @@ void _noteRunEnd() {
 (T, int) countRunNodeBindings<T>(T Function() action) {
   final DebugStepCount counter = DebugStepCount();
   final T result = _runNodeBindings.run(counter, action);
-  return (result, counter.count);
-}
-
-/// Runs [action] and returns its result paired with the number of blocks
-/// [transferFoldSplitGroups] looked up a split group for inside [action]:
-/// each block of a rebuilt list that is not the block it stands for, at
-/// any depth. Counted in debug builds only.
-@visibleForTesting
-(T, int) countFoldSplitGroupLookups<T>(T Function() action) {
-  final DebugStepCount counter = DebugStepCount();
-  final T result = _splitGroupLookups.run(counter, action);
   return (result, counter.count);
 }
 
@@ -1536,12 +1459,6 @@ int settledFoldCount(
   }
   return run.foldStart + (closed > 0 ? closed - 1 : 0);
 }
-
-/// For each fold-layer node a run bound ([_HtmlFoldWalk._attachRunNodes]),
-/// the node the run's conversion gave, which the binding copied.
-final Expando<MarkdownBlockNode> _boundFrom = Expando<MarkdownBlockNode>(
-  'fold run nodes bound',
-);
 
 /// The ids of the Markdown parts the blocks of a run's range hold: each
 /// leaf block, and each paragraph and heading, at any depth. The set is
@@ -3015,8 +2932,8 @@ final class _HtmlFoldWalk {
         final List<MarkdownBlockNode> was = previous.converted;
         if (i < was.length
             ? identical(was[i], node)
-            : identical(_boundFrom[bound], node)) {
-          assert(identical(_boundFrom[bound], node));
+            : identical(runNodeBoundFrom(bound), node)) {
+          assert(identical(runNodeBoundFrom(bound), node));
           out.add(bound);
           continue;
         }
@@ -3039,8 +2956,8 @@ final class _HtmlFoldWalk {
           footnoteSectionPath: i == nodes.length - 1 ? sectionPath : null,
           footnoteSectionBack: i == nodes.length - 1 ? sectionBack : 0,
         ),
+        boundFrom: node,
       );
-      _boundFrom[bound] = node;
       out.add(bound);
     }
     return out;

@@ -6,10 +6,7 @@
 // The rows hold sources rendered by github.com and the ids it gave.
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/ast.dart'
-    show
-        debugAnyTypedInlineTextWritten,
-        debugBlockStructuralContentEquals,
-        debugResetTypedInlineTexts;
+    show countTypedInlineTexts, debugBlockStructuralContentEquals;
 import 'package:markdown_engine/src/html_block_parser.dart'
     show
         countHeadingElementTextChildWalks,
@@ -1135,9 +1132,10 @@ void main() {
         '<h2>\n\n:rocket: "q1"\n\n</h2>\n\n# :tada: "x"\n\n'
         '*[q1]: Q\n';
     bool records(MarkdownOptions options) {
-      debugResetTypedInlineTexts();
-      _engine.parse(source, options: options);
-      return debugAnyTypedInlineTextWritten;
+      final (_, int count) = countTypedInlineTexts(
+        () => _engine.parse(source, options: options),
+      );
+      return count > 0;
     }
 
     expect(records(_github), isTrue);

@@ -1,18 +1,13 @@
 // The work of the GitHub presets' resolved-HTML export and of the passes
-// that finish each resolved tree: a block carries a bit that is set exactly
-// where a run attachment is bound to it, so the export reads no attachment
-// for a block without raw HTML and reads each other block's once, a table's
+// that finish each resolved tree: a block holds its own run attachment, so the export
+// reads none for a block without raw HTML and reads each other block's once, a table's
 // once whatever its cell count, and a tree whose builder created no list or
 // image skips the list-nesting walk and the root-image scan.
 //
 // Each test names the mutation that fails it.
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/ast.dart'
-    show
-        countHtmlRunAttachmentReads,
-        debugHtmlRunAttachmentStored,
-        hasHtmlRunAttachment,
-        htmlRunAttachmentOf;
+    show countHtmlRunAttachmentReads, hasHtmlRunAttachment, htmlRunAttachmentOf;
 import 'package:markdown_engine/src/html_block_parser.dart'
     show
         HtmlBuilderFacts,
@@ -82,22 +77,9 @@ void _eachBlock(
   }
 }
 
-/// The blocks of [document], nested ones included, whose bit and whose
-/// stored run attachment disagree, each with what it holds.
-List<String> _bitMismatches(MarkdownDocument document) {
-  final List<String> out = <String>[];
-  _eachBlock(document.blocks, (MarkdownBlockNode block) {
-    final bool bit = hasHtmlRunAttachment(block);
-    final bool stored = debugHtmlRunAttachmentStored(block);
-    if (bit != stored) {
-      out.add('${block.runtimeType} ${block.blockId} bit=$bit stored=$stored');
-    }
-  });
-  return out;
-}
-
-/// The number of blocks of [document], nested ones included, with the bit.
-int _blocksWithBit(MarkdownDocument document) {
+/// The number of blocks of [document], nested ones included, holding a run
+/// attachment.
+int _blocksWithAttachment(MarkdownDocument document) {
   int count = 0;
   _eachBlock(document.blocks, (MarkdownBlockNode block) {
     if (hasHtmlRunAttachment(block)) {
@@ -123,12 +105,9 @@ void main() {
     // A paragraph, a heading and a list item with raw HTML each read their
     // attachment once: the open-block run check and the block's inline
     // writer ask for the same block's. Blocks without raw HTML read none,
-    // in a document of their own or beside blocks with raw HTML, and after
-    // other documents bound attachments in this isolate.
-    // Mutations: answer from the attachment store without the bit's test
-    // (red: each block without raw HTML counts one); read the attachment
-    // again in the inline writer (red: each block with raw HTML counts
-    // two).
+    // in a document of their own or beside blocks with raw HTML.
+    // Mutation: read the attachment again in the inline writer (red: each
+    // block with raw HTML counts two).
     test('a block with raw HTML reads its own once, one without none', () {
       for (final MarkdownOptions options in _presets) {
         expect(
@@ -195,16 +174,12 @@ void main() {
     });
   });
 
-  group('a block carries the bit exactly where an attachment is bound', () {
+  group('a moved block keeps its run attachment', () {
     // Open-block paragraphs, headings, list items and tables, an open block
     // that raw block elements split, a fallback for a split that maps to no
     // block, and nested containers; then the same documents after an edit
     // that shifts every block, and each attached block shifted on its own.
-    // Mutations: bind an attachment to a node without setting its bit, as
-    // a copy that clears it (red: stored without the bit); build a parsed
-    // block with the bit and bind nothing (red: the bit without an
-    // attachment); carry a shifted block's attachment without the bit
-    // (red: the shifted count).
+    // Mutation: drop the attachment of a shifted block (red).
     const List<String> sources = <String>[
       'a <b>x</b>\n\nplain\n\n# H <i>y</i>\n\n- one <b>z</b>\n- two\n',
       'a <div>b</div> c\n\n> q <span>r</span>\n> <div>s</div>\n',
@@ -218,14 +193,13 @@ void main() {
         const IncrementalMarkdownParser parser = IncrementalMarkdownParser(
           engine: _engine,
         );
-        int withBit = 0;
+        int attached = 0;
         for (final String source in sources) {
           final MarkdownDocument document = _engine.parse(
             source,
             options: options,
           );
-          expect(_bitMismatches(document), isEmpty, reason: source);
-          withBit += _blocksWithBit(document);
+          attached += _blocksWithAttachment(document);
           final String edited = 'lead\n\n$source';
           final MarkdownDocument reparsed = parser
               .parseIncremental(
@@ -237,7 +211,6 @@ void main() {
                 options: options,
               )
               .document;
-          expect(_bitMismatches(reparsed), isEmpty, reason: edited);
           expect(reparsed.toHtml(), _html(edited, options), reason: edited);
           _eachBlock(document.blocks, (MarkdownBlockNode block) {
             if (!hasHtmlRunAttachment(block)) {
@@ -245,14 +218,13 @@ void main() {
             }
             final MarkdownBlockNode shifted = block.shiftSpan(7, 2);
             expect(hasHtmlRunAttachment(shifted), isTrue, reason: source);
-            expect(debugHtmlRunAttachmentStored(shifted), isTrue);
             expect(
               htmlRunAttachmentOf(shifted)!.offsetDelta,
               htmlRunAttachmentOf(block)!.offsetDelta + 7,
             );
           });
         }
-        expect(withBit, greaterThan(5));
+        expect(attached, greaterThan(5));
       });
     }
 
@@ -284,7 +256,6 @@ void main() {
         final TableNode table = document.blocks.single as TableNode;
         expect(hasHtmlRunAttachment(table), isFalse);
         expect(htmlRunAttachmentOf(table), isNull);
-        expect(debugHtmlRunAttachmentStored(table), isFalse);
       }
     });
   });

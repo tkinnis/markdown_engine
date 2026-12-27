@@ -858,7 +858,7 @@ void main() {
           isFenced: true,
           span: _lineSpan(1, 3),
         );
-        final CodeBlockNode wrapped = createFrozenCodeBlockNode(
+        CodeBlockNode wrapped = createFrozenCodeBlockNode(
           blockId: 'c2',
           literal: 'print(1);\n',
           info: 'dart',
@@ -866,7 +866,7 @@ void main() {
           isFenced: true,
           span: _lineSpan(1, 3),
         );
-        attachHtmlInheritedContext(wrapped, boldLinkCtx);
+        wrapped = attachHtmlInheritedContext(wrapped, boldLinkCtx);
 
         expect(unwrapped, isNot(equals(wrapped)));
         expect(unwrapped.contentHash, isNot(equals(wrapped.contentHash)));
@@ -874,7 +874,7 @@ void main() {
 
         // Fresh identity prevents reading an unwrapped node's cached hash.
         final int unwrappedHash = unwrapped.contentHash;
-        final CodeBlockNode wrappedFresh = createFrozenCodeBlockNode(
+        CodeBlockNode wrappedFresh = createFrozenCodeBlockNode(
           blockId: 'c3',
           literal: unwrapped.literal,
           info: unwrapped.info,
@@ -882,7 +882,7 @@ void main() {
           isFenced: unwrapped.isFenced,
           span: unwrapped.span,
         );
-        attachHtmlInheritedContext(wrappedFresh, boldLinkCtx);
+        wrappedFresh = attachHtmlInheritedContext(wrappedFresh, boldLinkCtx);
         expect(wrappedFresh.contentHash, isNot(equals(unwrappedHash)));
         expect(wrappedFresh.contentHash, equals(wrapped.contentHash));
 
@@ -908,20 +908,25 @@ void main() {
         );
         expect(htmlInheritedContextOf(rec.blocks.single), equals(boldLinkCtx));
 
-        // Mutation: omit the `_contentHashCache` assertion in
-        // `attachHtmlInheritedContext` (reading `contentHash` first leaves the
-        // cached hash stale without throwing).
+        // A block whose hash was read gives a copy under the context with a
+        // hash of its own, and keeps its own content.
+        // Mutation: keep the block's identity on the copy (red).
         final ParagraphNode hashedFirst = _para(
           'hf1',
           'cached',
           startLine: 1,
           endLine: 1,
         );
-        expect(hashedFirst.contentHash, isA<int>());
-        expect(
-          () => attachHtmlInheritedContext(hashedFirst, boldLinkCtx),
-          throwsA(isA<AssertionError>()),
+        final int plainHash = hashedFirst.contentHash;
+        final ParagraphNode underLink = attachHtmlInheritedContext(
+          hashedFirst,
+          boldLinkCtx,
         );
+        expect(underLink.contentHash, isNot(plainHash));
+        expect(underLink, isNot(hashedFirst));
+        expect(htmlInheritedContextOf(underLink), boldLinkCtx);
+        expect(htmlInheritedContextOf(hashedFirst), isNull);
+        expect(hashedFirst.contentHash, plainHash);
       },
     );
 
@@ -949,7 +954,7 @@ void main() {
           partToPath: parts,
         );
         pShift = attachHtmlRunAttachment(pShift, shiftAtt);
-        attachHtmlInheritedContext(pShift, ctx);
+        pShift = attachHtmlInheritedContext(pShift, ctx);
         final ParagraphNode shifted = pShift.shiftSpan(40, 2);
         final HtmlRunAttachment? shiftedAtt = htmlRunAttachmentOf(shifted);
         expect(shiftedAtt, isNotNull);
@@ -966,13 +971,13 @@ void main() {
           prevLeaf,
           HtmlRunAttachment(runTree: prevTree),
         );
-        attachHtmlInheritedContext(prevLeaf, ctx);
+        prevLeaf = attachHtmlInheritedContext(prevLeaf, ctx);
         ParagraphNode nextLeaf = _para('n1', 'same', startLine: 1, endLine: 1);
         nextLeaf = attachHtmlRunAttachment(
           nextLeaf,
           HtmlRunAttachment(runTree: nextTree),
         );
-        attachHtmlInheritedContext(nextLeaf, ctx);
+        nextLeaf = attachHtmlInheritedContext(nextLeaf, ctx);
 
         final MarkdownBlockNode matched = rebindMatchedBlock(
           prevLeaf,
@@ -998,7 +1003,7 @@ void main() {
           changedNext,
           HtmlRunAttachment(runTree: nextTree),
         );
-        attachHtmlInheritedContext(changedNext, ctx);
+        changedNext = attachHtmlInheritedContext(changedNext, ctx);
         final MarkdownBlockNode changed = rebindChangedBlock(
           prevLeaf,
           changedNext,
@@ -1081,7 +1086,7 @@ void main() {
           nextItem2,
           HtmlRunAttachment(runTree: nextTree),
         );
-        attachHtmlInheritedContext(nextItem2, ctx);
+        nextItem2 = attachHtmlInheritedContext(nextItem2, ctx);
         ListNode nextList = createFrozenListNode(
           blockId: 'nlist1',
           ordered: false,
@@ -1095,7 +1100,7 @@ void main() {
           nextList,
           HtmlRunAttachment(runTree: nextTree),
         );
-        attachHtmlInheritedContext(nextList, ctx);
+        nextList = attachHtmlInheritedContext(nextList, ctx);
 
         final MarkdownDocument listRec = reconcileBlockIds(
           createFrozenDocument(
@@ -1135,7 +1140,7 @@ void main() {
           dupTop,
           HtmlRunAttachment(runTree: nextTree),
         );
-        attachHtmlInheritedContext(dupTop, ctx);
+        dupTop = attachHtmlInheritedContext(dupTop, ctx);
 
         HeadingNode dupCaption = _heading(
           'h2',
@@ -1147,7 +1152,7 @@ void main() {
           dupCaption,
           HtmlRunAttachment(runTree: nextTree),
         );
-        attachHtmlInheritedContext(dupCaption, ctx);
+        dupCaption = attachHtmlInheritedContext(dupCaption, ctx);
 
         HeadingNode dupCell = _heading(
           'h3',
@@ -1159,7 +1164,7 @@ void main() {
           dupCell,
           HtmlRunAttachment(runTree: nextTree),
         );
-        attachHtmlInheritedContext(dupCell, ctx);
+        dupCell = attachHtmlInheritedContext(dupCell, ctx);
 
         TableNode tableWithHeadings = createFrozenTableNode(
           blockId: 'th1',
@@ -1185,7 +1190,7 @@ void main() {
           tableWithHeadings,
           HtmlRunAttachment(runTree: nextTree),
         );
-        attachHtmlInheritedContext(tableWithHeadings, ctx);
+        tableWithHeadings = attachHtmlInheritedContext(tableWithHeadings, ctx);
 
         AlignedBlockNode container = createFrozenAlignedBlockNode(
           blockId: 'al1',
@@ -1200,7 +1205,7 @@ void main() {
           container,
           HtmlRunAttachment(runTree: nextTree),
         );
-        attachHtmlInheritedContext(container, ctx);
+        container = attachHtmlInheritedContext(container, ctx);
 
         final ({
           List<MarkdownBlockNode> blocks,
@@ -1270,7 +1275,7 @@ void main() {
           fnHeading,
           HtmlRunAttachment(runTree: nextTree),
         );
-        attachHtmlInheritedContext(fnHeading, ctx);
+        fnHeading = attachHtmlInheritedContext(fnHeading, ctx);
 
         FootnoteDefinitionNode fnDef = createFrozenFootnoteDefinitionNode(
           blockId: 'hbFnDef',
@@ -1284,7 +1289,7 @@ void main() {
           fnDef,
           HtmlRunAttachment(runTree: nextTree),
         );
-        attachHtmlInheritedContext(fnDef, ctx);
+        fnDef = attachHtmlInheritedContext(fnDef, ctx);
 
         FootnoteSectionNode fnSec = createFrozenFootnoteSectionNode(
           blockId: 'hbFnSec',
@@ -1295,7 +1300,7 @@ void main() {
           fnSec,
           HtmlRunAttachment(runTree: nextTree),
         );
-        attachHtmlInheritedContext(fnSec, ctx);
+        fnSec = attachHtmlInheritedContext(fnSec, ctx);
 
         HeadingNode innerHtmlHeading = _heading(
           'hbInnerH',
@@ -1307,7 +1312,7 @@ void main() {
           innerHtmlHeading,
           HtmlRunAttachment(runTree: nextTree),
         );
-        attachHtmlInheritedContext(innerHtmlHeading, ctx);
+        innerHtmlHeading = attachHtmlInheritedContext(innerHtmlHeading, ctx);
 
         HtmlBlockNode innerHtml = createFrozenHtmlBlockNode(
           blockId: 'hbInner',
@@ -1325,7 +1330,7 @@ void main() {
           innerHtml,
           HtmlRunAttachment(runTree: nextTree),
         );
-        attachHtmlInheritedContext(innerHtml, ctx);
+        innerHtml = attachHtmlInheritedContext(innerHtml, ctx);
 
         HtmlBlockNode outerHtml = createFrozenHtmlBlockNode(
           blockId: 'hbOuter',
@@ -1343,7 +1348,7 @@ void main() {
           outerHtml,
           HtmlRunAttachment(runTree: nextTree),
         );
-        attachHtmlInheritedContext(outerHtml, ctx);
+        outerHtml = attachHtmlInheritedContext(outerHtml, ctx);
 
         final ({
           List<MarkdownBlockNode> blocks,
@@ -1606,7 +1611,7 @@ void main() {
           startLine: 9,
           endLine: 9,
         );
-        final FootnoteDefinitionNode fn1 = createFrozenFootnoteDefinitionNode(
+        FootnoteDefinitionNode fn1 = createFrozenFootnoteDefinitionNode(
           blockId: 'fnDef1',
           label: 'a',
           index: 1,
@@ -1614,7 +1619,7 @@ void main() {
           children: freezeFreshList(<MarkdownBlockNode>[fn1Para]),
           span: _lineSpan(7, 7),
         );
-        final FootnoteDefinitionNode fn2 = createFrozenFootnoteDefinitionNode(
+        FootnoteDefinitionNode fn2 = createFrozenFootnoteDefinitionNode(
           blockId: 'fnDef2',
           label: 'b',
           index: 2,
@@ -1625,7 +1630,7 @@ void main() {
           ]),
           span: _lineSpan(8, 9),
         );
-        final FootnoteSectionNode nestedSec = createFrozenFootnoteSectionNode(
+        FootnoteSectionNode nestedSec = createFrozenFootnoteSectionNode(
           blockId: 'fnSec1',
           definitions: freezeFreshList(<FootnoteDefinitionNode>[fn1, fn2]),
           span: _lineSpan(7, 9),
@@ -1718,9 +1723,9 @@ void main() {
             HtmlWrapperEntry(kind: HtmlWrapperKind.bold, tagName: 'strong'),
           ],
         );
-        attachHtmlInheritedContext(fn1, defCtx);
-        attachHtmlInheritedContext(fn2, defCtx);
-        attachHtmlInheritedContext(nestedSec, secCtx);
+        fn1 = attachHtmlInheritedContext(fn1, defCtx);
+        fn2 = attachHtmlInheritedContext(fn2, defCtx);
+        nestedSec = attachHtmlInheritedContext(nestedSec, secCtx);
 
         final ParagraphNode nextFn1Para = _para(
           'nfn1p',
@@ -1752,7 +1757,7 @@ void main() {
           nextFn1,
           HtmlRunAttachment(runTree: nextRunTree),
         );
-        attachHtmlInheritedContext(nextFn1, defCtx);
+        nextFn1 = attachHtmlInheritedContext(nextFn1, defCtx);
         FootnoteDefinitionNode nextFn2 = createFrozenFootnoteDefinitionNode(
           blockId: 'nfnDef2',
           label: 'b',
@@ -1768,7 +1773,7 @@ void main() {
           nextFn2,
           HtmlRunAttachment(runTree: nextRunTree),
         );
-        attachHtmlInheritedContext(nextFn2, defCtx);
+        nextFn2 = attachHtmlInheritedContext(nextFn2, defCtx);
         FootnoteSectionNode nextNestedSec = createFrozenFootnoteSectionNode(
           blockId: 'nfnSec',
           definitions: freezeFreshList(<FootnoteDefinitionNode>[
@@ -1781,7 +1786,7 @@ void main() {
           nextNestedSec,
           HtmlRunAttachment(runTree: nextRunTree),
         );
-        attachHtmlInheritedContext(nextNestedSec, secCtx);
+        nextNestedSec = attachHtmlInheritedContext(nextNestedSec, secCtx);
         AlignedBlockNode nextContainer = createFrozenAlignedBlockNode(
           blockId: 'nrun',
           alignment: TableAlignment.left,

@@ -17,7 +17,6 @@ import 'html_fold.dart'
         blockHoldsRawHtml,
         footnotesOfSectionIn,
         refoldMarkdownLayer,
-        transferFoldSplitGroups,
         writeBackFoldBlocks;
 import 'inline_parser.dart';
 import 'link_definitions.dart';
@@ -651,11 +650,6 @@ final class IncrementalMarkdownParser {
             windowBlockId: windowBlockId,
             dirtyIdPrefix: dirtyIdPrefix,
           );
-      // Under resolveHtml the window's blocks rebuilt for their ids keep
-      // the split groups the fold feeds as one block.
-      if (effective.resolveHtml) {
-        transferFoldSplitGroups(dirtyBlocks, resolved.blocks);
-      }
       dirtyBlocks = resolved.blocks;
       nextIdGen = resolved.nextIdGen;
     } else if (dirtyBlocks.isEmpty) {

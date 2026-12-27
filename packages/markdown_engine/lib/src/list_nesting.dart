@@ -118,17 +118,12 @@ void debugCountListNestingMarkRead() {
   return (result, counter.count);
 }
 
-/// The content identities of the top-level blocks [applyGitHubListNesting]
-/// rebuilt. A shifted or rebound copy carries its source's identity, so it
-/// is found here too.
-final Expando<bool> _rebuiltTopLevelBlocks = Expando<bool>();
-
 /// Whether [block] is a top-level block [applyGitHubListNesting] rebuilt,
 /// or a copy of one. Incremental carry resolves such a block fresh: its
 /// lists differ from the lists the parser read.
 bool isListNestingRebuilt(MarkdownBlockNode block) {
   debugCountListNestingMarkRead();
-  return _rebuiltTopLevelBlocks[block.contentIdentity] ?? false;
+  return holdsRebuiltListNesting(block);
 }
 
 /// [topLevel] with every over-deep list placed as GitHub draws it, or
@@ -152,10 +147,7 @@ MarkdownBlockNode applyGitHubListNesting(MarkdownBlockNode topLevel) {
         ? ListAncestry.footnote
         : ListAncestry.none,
   );
-  if (!identical(result, topLevel)) {
-    _rebuiltTopLevelBlocks[result.contentIdentity] = true;
-  }
-  return result;
+  return identical(result, topLevel) ? result : markRebuiltListNesting(result);
 }
 
 /// [node] with the over-deep lists inside it placed, given the lists

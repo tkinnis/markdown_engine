@@ -4,7 +4,8 @@ Lockstep patch release aligned with `markdown_engine_flutter` 0.3.1. The public 
 
 ### Fixed
 
-- **Long Tight Lists**: The time to parse a list with no blank lines between its items grows with its length. It grew with the square of the number of items, so 100,000 characters of `- a` lines took many seconds, also under the default `MarkdownBudgets`. The parsed document is unchanged.
+- **Long Tight Lists**: The time to parse a list with no blank lines between its items grows with its length. It grew with the square of the number of items, so 100,000 characters of `- a` lines took many seconds, also under the default `MarkdownBudgets`. The parsed document is unchanged ([#3](https://github.com/tkinnis/markdown_engine/issues/3)).
+- **Documents Sent to Another Isolate**: A `MarkdownDocument` sent from one isolate to another, as by `Isolate.run`, exports and edits there as it does where it was parsed. What an HTML element gives the blocks it holds under `resolveHtml` (an `<a>`, `<h1>` or `<b>` round several paragraphs) stayed behind, so `toHtml` wrote a link round several blocks without its `<a>`, and the later blocks of a heading as plain paragraphs ([#4](https://github.com/tkinnis/markdown_engine/issues/4)).
 - **HTML Table Column Alignments (`TableNode.alignments`)**: In a table converted from HTML, every entry of `TableNode.alignments` is `TableAlignment.none`, and an `align` is only on the `TableCellNode.alignment` of the cell that carries it. A header cell's `align` was also given to its whole column. The alignments of a pipe table's delimiter row are unchanged ([#2](https://github.com/tkinnis/markdown_engine/issues/2)).
 
 ## 0.3.0

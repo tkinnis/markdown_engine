@@ -3877,7 +3877,6 @@ final class _InlineResolver {
         isSetext: raw.isSetext,
         span: raw.span,
       );
-      recordFoldFeedInlines(feed.children, foldFeedInlinesOf(children));
       recordFoldSplitGroup(converted.blocks, feed);
       return converted.blocks[0];
     }
@@ -3909,9 +3908,15 @@ final class _InlineResolver {
         options.headingSlugStyle,
       );
     }
-    final HeadingNode heading;
+    final HtmlRunAttachment? runAttachment = openBlockTree == null
+        ? null
+        : HtmlRunAttachment(
+            runTree: openBlockTree,
+            startNodeIndex: 0,
+            endNodeIndex: openBlockTree.root.children.length,
+          );
     if (prev == null) {
-      heading = createFrozenHeadingNode(
+      return createFrozenHeadingNode(
         blockId: raw.blockId,
         span: raw.span,
         level: raw.level,
@@ -3922,7 +3927,7 @@ final class _InlineResolver {
         explicitId: explicitId,
         children: children,
         isSetext: raw.isSetext,
-        hasRunTree: openBlockTree != null,
+        runAttachment: runAttachment,
       );
     } else {
       prev as HeadingNode;
@@ -3936,7 +3941,7 @@ final class _InlineResolver {
           _headingsStable || !options.headingSlugs || hasExplicit;
       final bool keepId = _carryKept && samePlain && slugSafe;
       _carryKept = keepId;
-      heading = createFrozenHeadingNode(
+      return createFrozenHeadingNode(
         blockId: prev.blockId,
         span: raw.span,
         level: raw.level,
@@ -3948,20 +3953,9 @@ final class _InlineResolver {
         children: children,
         isSetext: raw.isSetext,
         contentIdentity: keepId ? prev.contentIdentity : null,
-        hasRunTree: openBlockTree != null,
+        runAttachment: runAttachment,
       );
     }
-    if (openBlockTree != null) {
-      return attachHtmlRunAttachment(
-        heading,
-        HtmlRunAttachment(
-          runTree: openBlockTree,
-          startNodeIndex: 0,
-          endNodeIndex: openBlockTree.root.children.length,
-        ),
-      );
-    }
-    return heading;
   }
 
   MarkdownBlockNode _finishOpenParagraph(
@@ -4009,35 +4003,30 @@ final class _InlineResolver {
         span: raw.span,
         children: ch,
       );
-      recordFoldFeedInlines(feed.children, foldFeedInlinesOf(ch));
       recordFoldSplitGroup(converted.blocks, feed);
       return converted.blocks[0];
     }
-    final ParagraphNode paragraph = prev == null
+    final HtmlRunAttachment? runAttachment = openBlockTree == null
+        ? null
+        : HtmlRunAttachment(
+            runTree: openBlockTree,
+            startNodeIndex: 0,
+            endNodeIndex: openBlockTree.root.children.length,
+          );
+    return prev == null
         ? createFrozenParagraphNode(
             blockId: raw.blockId,
             span: raw.span,
             children: ch,
-            hasRunTree: openBlockTree != null,
+            runAttachment: runAttachment,
           )
         : createFrozenParagraphNode(
             blockId: prev.blockId,
             span: raw.span,
             children: ch,
             contentIdentity: _carryKept ? prev.contentIdentity : null,
-            hasRunTree: openBlockTree != null,
+            runAttachment: runAttachment,
           );
-    if (openBlockTree != null) {
-      return attachHtmlRunAttachment(
-        paragraph,
-        HtmlRunAttachment(
-          runTree: openBlockTree,
-          startNodeIndex: 0,
-          endNodeIndex: openBlockTree.root.children.length,
-        ),
-      );
-    }
-    return paragraph;
   }
 
   /// Resolves [raw] into its block node.
@@ -5010,6 +4999,9 @@ final class _InlineResolver {
     _sc.tableHasBlockCells = false;
     _sc.tableRestOmitted = false;
     _sc.tableCellTrees = null;
+    final HtmlRunAttachment? runAttachment = cellTrees == null
+        ? null
+        : HtmlRunAttachment(runTree: cellTrees);
     final TableNode table;
     bool keptIdentity = false;
     if (prev == null) {
@@ -5020,7 +5012,7 @@ final class _InlineResolver {
         headers: headers,
         rows: rows,
         holdsBlocks: holdsBlocks,
-        hasRunTree: cellTrees != null,
+        runAttachment: runAttachment,
       );
     } else {
       // A block cell can hold a heading, whose slug follows the headings
@@ -5039,20 +5031,17 @@ final class _InlineResolver {
         rows: rows,
         holdsBlocks: holdsBlocks,
         contentIdentity: keepId ? prev.contentIdentity : null,
-        hasRunTree: cellTrees != null,
+        runAttachment: runAttachment,
       );
     }
     // A cell cut to no block leaves the rest of its conversion to the
     // table, the one node that holds it; a kept identity carries it already.
-    if (restOmitted && !keptIdentity) {
-      attachHtmlInheritedContext(
-        table,
-        const HtmlInheritedContext(restOmitted: true),
-      );
-    }
-    return cellTrees == null
-        ? table
-        : attachHtmlRunAttachment(table, HtmlRunAttachment(runTree: cellTrees));
+    return restOmitted && !keptIdentity
+        ? attachHtmlInheritedContext(
+            table,
+            const HtmlInheritedContext(restOmitted: true),
+          )
+        : table;
   }
 
   DefinitionListNode _resolveDefinitionList(
@@ -10732,9 +10721,8 @@ final class _InlineScanner {
           node,
         );
         if (autolinked != null) {
-          _recordPostPassReplacement(node, autolinked);
           out ??= nodes.sublist(0, idx);
-          out.addAll(autolinked);
+          out.addAll(_recordPostPassReplacement(node, autolinked));
           continue;
         }
       } else if (node is EmphasisNode) {
@@ -11476,10 +11464,10 @@ final class _InlineScanner {
           rebuilt = _smartText(node, code);
           if (rebuilt != null) {
             _recorder?.flags |= resolutionDecodedFlag;
-            _recordPostPassReplacement(
+            rebuilt = _recordPostPassReplacement(
               node,
               freezeSingleton<MarkdownInlineNode>(rebuilt),
-            );
+            )[0];
           }
         case SoftBreakNode() || HardBreakNode() || InlineBreakNode():
           _smartBefore = _smartBeforeSpace;
@@ -11841,24 +11829,55 @@ final class _InlineScanner {
     }
   }
 
-  void _recordPostPassReplacement(
+  /// Records that a text pass put [pieces] in [oldNode]'s place, and answers
+  /// the nodes to write there: [pieces], or copies of them that hold what
+  /// [oldNode] stood for as typed ([typedInlineTextOf]) when the parse
+  /// records it.
+  @useResult
+  List<MarkdownInlineNode> _recordPostPassReplacement(
     TextNode oldNode,
-    List<MarkdownInlineNode> replacement,
+    List<MarkdownInlineNode> pieces,
   ) {
+    final List<MarkdownInlineNode> replacement = _recordTypedTexts
+        ? _withTypedText(pieces, typedInlineTextOf(oldNode) ?? oldNode.text)
+        : pieces;
     _keepSuppressed(_noAbbrTextNodes, oldNode, replacement);
     _keepSuppressed(_noEmojiTextNodes, oldNode, replacement);
-    if (_recordTypedTexts) {
-      // One text node stands before the pieces, so the first holds it all.
-      final String typed = typedInlineTextOf(oldNode) ?? oldNode.text;
-      for (int i = 0; i < replacement.length; i++) {
-        recordTypedInlineText(replacement[i], i == 0 ? typed : '');
-      }
-    }
     if (_trackPostPassReplacements) {
       (_postPassReplacements ??=
               Map<TextNode, List<MarkdownInlineNode>>.identity())[oldNode] =
           replacement;
     }
+    return replacement;
+  }
+
+  /// Copies of [pieces] holding [typed], the text of the one node they
+  /// stand for: the first holds it all, the others the empty string. A copy
+  /// keeps what the scan records of the piece's text.
+  List<MarkdownInlineNode> _withTypedText(
+    List<MarkdownInlineNode> pieces,
+    String typed,
+  ) {
+    final List<MarkdownInlineNode> out = <MarkdownInlineNode>[];
+    for (int i = 0; i < pieces.length; i++) {
+      final MarkdownInlineNode piece = pieces[i];
+      final MarkdownInlineNode copy = withTypedInlineText(
+        piece,
+        i == 0 ? typed : '',
+      );
+      if (piece is TextNode && copy is TextNode) {
+        final Int32List? literals = _smartLiterals?[piece];
+        if (literals != null) {
+          _smartLiterals![copy] = literals;
+        }
+        final List<int>? runs = _hasRuns ? _runsByNode![piece] : null;
+        if (runs != null) {
+          _runsByNode![copy] = runs;
+        }
+      }
+      out.add(copy);
+    }
+    return out;
   }
 
   /// [nodes], a block's inlines before its raw tags were paired, with each
@@ -12015,9 +12034,8 @@ final class _InlineScanner {
         if (rawSkipDelta == null || _rawSkipDepth == 0) {
           final List<MarkdownInlineNode>? replacement = fn(node);
           if (replacement != null) {
-            _recordPostPassReplacement(node, replacement);
             out ??= nodes.sublist(0, i);
-            out.addAll(replacement);
+            out.addAll(_recordPostPassReplacement(node, replacement));
             continue;
           }
         }
@@ -12479,9 +12497,7 @@ List<MarkdownInlineNode> _coalesceTextNodes(List<MarkdownInlineNode> nodes) {
       }
     } else {
       if (buf != null) {
-        final TextNode joined = TextNode(buf.toString(), span: pendingSpan!);
-        joinTypedInlineTexts(nodes, first, i, joined);
-        out.add(joined);
+        out.add(joinTextNodes(nodes, first, i, buf.toString(), pendingSpan!));
         buf = null;
         pending = null;
         pendingSpan = null;
@@ -12494,9 +12510,7 @@ List<MarkdownInlineNode> _coalesceTextNodes(List<MarkdownInlineNode> nodes) {
     }
   }
   if (buf != null) {
-    final TextNode joined = TextNode(buf.toString(), span: pendingSpan!);
-    joinTypedInlineTexts(nodes, first, len, joined);
-    out.add(joined);
+    out.add(joinTextNodes(nodes, first, len, buf.toString(), pendingSpan!));
   } else if (pending != null) {
     out.add(pending);
   }
