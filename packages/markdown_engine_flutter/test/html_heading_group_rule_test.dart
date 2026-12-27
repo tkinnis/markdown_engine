@@ -20,6 +20,7 @@ import 'package:markdown_engine_flutter/src/list_bullet.dart'
 
 const MarkdownOptions _github = MarkdownOptions.github();
 const Key _root = Key('root');
+const List<String> _tags = <String>['h1', 'h2', 'h3', 'h4', 'h5', 'h6'];
 
 /// A theme whose rules are the only thing painted red.
 final MarkdownThemeData _theme = MarkdownThemeData.light().copyWith(
@@ -47,6 +48,15 @@ final Map<String, String Function(String)> _places =
       'in a list item': _item,
       'in a footnote': _footnote,
     };
+
+/// What an empty `<h3>` between two paragraphs adds in each place: the space
+/// above a minor heading and one more gap.
+const Map<String, double> _emptyHeadingSpace = <String, double>{
+  'at the top level': 16.0,
+  'in a quote': 13.0,
+  'in a list item': 11.8,
+  'in a footnote': 13.0,
+};
 
 String _group(String tag, {String attributes = '', String lead = ''}) =>
     '<$tag$attributes>$lead\n\nFirst\n\nSecond\n\n</$tag>';
@@ -180,25 +190,28 @@ void main() {
           await _expectOneRuleBelow(tester, 'Second');
         });
 
-        // Mutation: give the heading that opens the group the gap of any
+        // Mutations: give the heading that opens the group the gap of any
         // heading in `blockGap` (red: "First" stands lower than in the
-        // aligned form).
-        testWidgets('takes no more space than the aligned form, $view', (
-          WidgetTester tester,
-        ) async {
-          await _pump(
-            tester,
-            _parse(place.value(_group('h2', attributes: ' align="left"'))),
-            scrollable: scrollable,
-          );
-          final double aligned = _line(tester, 'First').top;
-          await _pump(
-            tester,
-            _parse(place.value(_group('h2'))),
-            scrollable: scrollable,
-          );
-          expect(_line(tester, 'First').top, moreOrLessEquals(aligned));
-        });
+        // aligned form at every level), or only at some levels in
+        // `opensHeadingOf` (red: the others).
+        for (final String tag in _tags) {
+          testWidgets('<$tag> takes the space of the aligned form, $view', (
+            WidgetTester tester,
+          ) async {
+            await _pump(
+              tester,
+              _parse(place.value(_group(tag, attributes: ' align="left"'))),
+              scrollable: scrollable,
+            );
+            final double aligned = _line(tester, 'First').top;
+            await _pump(
+              tester,
+              _parse(place.value(_group(tag))),
+              scrollable: scrollable,
+            );
+            expect(_line(tester, 'First').top, moreOrLessEquals(aligned));
+          });
+        }
       }
     });
 
@@ -214,6 +227,25 @@ void main() {
         expect(
           rules.single,
           lessThan(_line(tester, 'Body').top),
+          reason: empty,
+        );
+      }
+    });
+
+    // Mutation: mark every HTML heading, not only one that blocks follow, and
+    // ask nothing of the next block in `opensHeadingOf` (red: "Body" stands
+    // higher).
+    testWidgets('an empty <h3> ${place.key} keeps its space', (
+      WidgetTester tester,
+    ) async {
+      double space() => _line(tester, 'Body').top - _line(tester, 'Top').bottom;
+      await _pump(tester, _parse(place.value('Top\n\nBody')));
+      final double without = space();
+      for (final String empty in <String>['<h3></h3>', '<h3>\n\n</h3>']) {
+        await _pump(tester, _parse(place.value('Top\n\n$empty\n\nBody')));
+        expect(
+          space() - without,
+          moreOrLessEquals(_emptyHeadingSpace[place.key]!, epsilon: 0.01),
           reason: empty,
         );
       }
@@ -246,22 +278,24 @@ void main() {
   // Mutation: count the opening tag's block as the item's first line in
   // `_ColumnFacts._drawsNoLineBeforeHeadingAt` (red: the bullet stands above
   // the heading's first line).
-  for (final String before in <String>['', '<p></p>\n\n']) {
-    testWidgets('the bullet of an item that holds a heading stands beside its '
-        'first line${before.isEmpty ? '' : ', after an empty paragraph'}', (
-      WidgetTester tester,
-    ) async {
-      double bullet() =>
-          tester.getTopLeft(find.byType(MarkdownListBullet)).dy -
-          _line(tester, 'First').top;
-      await _pump(
-        tester,
-        _parse(_item(before + _group('h2', attributes: ' align="left"'))),
-      );
-      final double aligned = bullet();
-      await _pump(tester, _parse(_item(before + _group('h2'))));
-      expect(bullet(), moreOrLessEquals(aligned));
-    });
+  for (final String tag in _tags) {
+    for (final String before in <String>['', '<p></p>\n\n']) {
+      testWidgets('the bullet of an item that holds an <$tag> stands where the '
+          'aligned form puts it'
+          '${before.isEmpty ? '' : ', after an empty paragraph'}', (
+        WidgetTester tester,
+      ) async {
+        double bullet() =>
+            tester.getTopLeft(find.byType(MarkdownListBullet)).dy;
+        await _pump(
+          tester,
+          _parse(_item(before + _group(tag, attributes: ' align="left"'))),
+        );
+        final double aligned = bullet();
+        await _pump(tester, _parse(_item(before + _group(tag))));
+        expect(bullet(), moreOrLessEquals(aligned));
+      });
+    }
   }
 
   // Mutation: read a heading with no text as one that leads no group (red:
@@ -305,6 +339,38 @@ void main() {
       expect(_line(tester, 'First').top, moreOrLessEquals(streamed));
     });
   }
+
+  // Mutation: limit `opensHeadingOf` to the levels that draw a rule (red).
+  testWidgets('a streamed <h3> stands where the aligned form does before its '
+      'end tag', (WidgetTester tester) async {
+    await _pump(
+      tester,
+      _parse('Before\n\n<h3 align="left">\n\nFirst\n\nSec\n\n</h3>\n'),
+    );
+    final double aligned = _line(tester, 'First').top;
+
+    final StreamingMarkdownController controller = StreamingMarkdownController(
+      options: _github,
+    );
+    addTearDown(controller.dispose);
+    controller.append('Before\n\n<h3>\n\n');
+    await tester.pumpWidget(
+      _host(
+        MarkdownView.streaming(
+          controller: controller,
+          theme: _theme,
+          selectable: false,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    for (final String text in <String>['First', '\n\nSec']) {
+      controller.append(text);
+      await tester.pumpAndSettle();
+      expect(tester.takeException(), isNull);
+      expect(_line(tester, 'First').top, moreOrLessEquals(aligned));
+    }
+  });
 
   // Mutation: keep the mark of a heading that leads a group in an `Expando`,
   // which belongs to the isolate that wrote it (red: a rule above "First").

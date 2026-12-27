@@ -448,8 +448,8 @@ double _edgeMargin(
 }
 
 /// Whether [a] ends in a heading that draws no line and leads the group [b]
-/// goes on with: the opening tag of an HTML `<h1>` or `<h2>` with nothing
-/// before its first block. That heading draws only the space above the
+/// goes on with: the opening tag of an HTML heading element, of any level, with
+/// nothing before its first block. That heading draws only the space above the
 /// heading's first line, which [b] draws.
 bool opensHeadingOf(
   MarkdownBlockNode a,
@@ -467,7 +467,6 @@ bool opensHeadingOf(
     fallbackOptions: fallbackOptions,
   ).last;
   return last is HeadingNode &&
-      last.level <= 2 &&
       leadsHeadingGroup(last) &&
       !inlinesDrawLine(
         last.children,
