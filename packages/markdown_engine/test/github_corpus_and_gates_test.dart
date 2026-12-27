@@ -5445,13 +5445,28 @@ final class ExtraTableNode extends TableNode {
           ]);
           expect(apiFail.exitCode, isNot(0));
 
-          // 3. benchmark_suite.dart: passes on --no-aot --tiny --check-regressions --relative-report-only,
-          //    and fails when --enforce-relative runs against an impossible 0.0001 us baseline.
-          final ProcessResult benchOk = _runDart(repoRoot, <String>[
-            '$repoRoot/tool/benchmark_suite.dart',
-            '--no-aot',
-            '--tiny',
-            '--check-regressions',
+          // 3. benchmark_suite.dart: passes when no limit on a timing can be
+          //    missed, and fails when every sanity ceiling is 0 and when
+          //    --enforce-relative runs against an impossible 0.0001 us
+          //    baseline. The arguments decide each result: a --tiny run takes
+          //    a few unoptimized samples, which say nothing about the
+          //    ceilings of the real gate.
+          ProcessResult runTinyBench(List<String> limits) =>
+              _runDart(repoRoot, <String>[
+                '$repoRoot/tool/benchmark_suite.dart',
+                '--no-aot',
+                '--tiny',
+                '--check-regressions',
+                '--min-incremental-speedup=0',
+                ...limits,
+              ]);
+          List<String> failedChecks(ProcessResult run) => <String>[
+            for (final String line in LineSplitter.split('${run.stdout}'))
+              if (line.contains('[FAIL]')) line.trim(),
+          ];
+
+          final ProcessResult benchOk = runTinyBench(<String>[
+            '--tolerance=1e9',
             '--relative-report-only',
             '--baseline=$repoRoot/tool/benchmark_baseline.json',
           ]);
@@ -5460,6 +5475,19 @@ final class ExtraTableNode extends TableNode {
             0,
             reason: 'stdout:\n${benchOk.stdout}\nstderr:\n${benchOk.stderr}',
           );
+          expect(benchOk.stdout, contains('[PASS] small_doc_parse_and_html: '));
+
+          final ProcessResult benchOverCeiling = runTinyBench(<String>[
+            '--tolerance=0',
+            '--relative-report-only',
+            '--baseline=$repoRoot/tool/benchmark_baseline.json',
+          ]);
+          expect(benchOverCeiling.exitCode, 1);
+          expect(
+            failedChecks(benchOverCeiling),
+            contains(startsWith('[FAIL] small_doc_parse_and_html: ')),
+          );
+          expect(failedChecks(benchOverCeiling), everyElement(contains('<= ')));
 
           final File impossibleBenchBaseline = File(
             '${temp.path}/impossible_bench.json',
@@ -5480,15 +5508,21 @@ final class ExtraTableNode extends TableNode {
               ],
             }),
           );
-          final ProcessResult benchFail = _runDart(repoRoot, <String>[
-            '$repoRoot/tool/benchmark_suite.dart',
-            '--no-aot',
-            '--tiny',
-            '--check-regressions',
+          final ProcessResult benchFail = runTinyBench(<String>[
+            '--tolerance=1e9',
             '--enforce-relative',
             '--baseline=${impossibleBenchBaseline.path}',
           ]);
-          expect(benchFail.exitCode, isNot(0));
+          expect(benchFail.exitCode, 1);
+          expect(
+            failedChecks(benchFail),
+            contains(
+              allOf(
+                startsWith('[FAIL] small_doc_parse_and_html: '),
+                contains(' vs '),
+              ),
+            ),
+          );
 
           // 4. sync_reference.dart --verify --require-github-captured:
           //    passes when spec + GitHub hashes match, fails when manifest is corrupt, and checks live workspace.

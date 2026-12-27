@@ -77,7 +77,14 @@ void main(List<String> args) {
       'Usage: dart run tool/benchmark_suite.dart '
       '[--update-docs] [--update-baseline] [--check-regressions] '
       '[--relative-tolerance=<0.15>] [--enforce-relative] '
-      '[--relative-report-only] [--tiny] [--no-aot] [--json]',
+      '[--relative-report-only] [--tolerance=<1.0>] '
+      '[--min-incremental-speedup=<2.0>] [--tiny] [--no-aot] [--json]\n'
+      '\n'
+      '--tolerance multiplies every sanity ceiling, and '
+      '--min-incremental-speedup sets the\n'
+      'least speedup of an incremental edit over a full parse. A run whose '
+      'timings are not\n'
+      'comparable with the ceilings, such as --tiny --no-aot, sets both.',
     );
     return;
   }
@@ -140,6 +147,9 @@ int _runBenchmarksEntry(List<String> args) {
   final bool isAot = args.contains('--aot-worker');
   final bool tiny = args.contains('--tiny');
   final double? toleranceOverride = parseDoubleFlag(args, 'tolerance');
+  final double minIncrementalSpeedup =
+      parseDoubleFlag(args, 'min-incremental-speedup') ??
+      _minIncrementalSpeedup;
   final double relativeTolerance =
       parseDoubleFlag(args, 'relative-tolerance') ??
       defaultRelativeBenchmarkTolerance;
@@ -221,7 +231,7 @@ int _runBenchmarksEntry(List<String> args) {
     );
 
     final bool speedupOk =
-        suite.incremental.speedupFactor >= _minIncrementalSpeedup;
+        suite.incremental.speedupFactor >= minIncrementalSpeedup;
     if (!speedupOk) {
       passed = false;
     }
@@ -230,7 +240,7 @@ int _runBenchmarksEntry(List<String> args) {
         id: 'incremental_vs_full_speedup',
         metric: 'speedupFactor',
         measured: _round2(suite.incremental.speedupFactor),
-        threshold: _minIncrementalSpeedup,
+        threshold: minIncrementalSpeedup,
         comparator: '>=',
         unit: 'x',
         passed: speedupOk,
