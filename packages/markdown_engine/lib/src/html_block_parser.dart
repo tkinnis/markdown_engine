@@ -7441,9 +7441,19 @@ final class _HtmlAstBuilder {
     return fresh;
   }
 
-  /// A fresh instance of [block], its own content identity, with the active
-  /// wrappers applied to its inline content when [wrap] holds.
+  /// A fresh instance of [block], its own content identity and [block]'s
+  /// inherited context, with the active wrappers applied to its inline
+  /// content when [wrap] holds.
   MarkdownBlockNode _freshFoldCopy(
+    MarkdownBlockNode block, {
+    required bool wrap,
+  }) {
+    final MarkdownBlockNode fresh = _freshFoldContent(block, wrap: wrap);
+    final HtmlInheritedContext? context = htmlInheritedContextOf(block);
+    return context == null ? fresh : attachHtmlInheritedContext(fresh, context);
+  }
+
+  MarkdownBlockNode _freshFoldContent(
     MarkdownBlockNode block, {
     required bool wrap,
   }) {
