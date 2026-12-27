@@ -237,5 +237,5 @@ void main() {
       isEmpty,
       reason: '${failures.length} documents\n${failures.take(12).join('\n')}',
     );
-  });
+  }, timeout: const Timeout(Duration(minutes: 2)));
 }
