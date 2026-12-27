@@ -12660,10 +12660,6 @@ MarkdownBlockNode rebindMatchedBlock(
   }
   final bool hasAttachment =
       htmlRunAttachmentOf(next) != null || htmlRunAttachmentOf(prev) != null;
-  assert(
-    hasAttachment || _sameWrittenTags(prev, next),
-    'a block written with raw tags carries the run that read them',
-  );
   if (!hasAttachment && _carriesBindingOf(next, prev)) {
     return next;
   }
@@ -12859,7 +12855,8 @@ MarkdownBlockNode _rebindMatchedBlockBody(
           prev._childOffsetDelta == next._childOffsetDelta &&
           prev._childLineDelta == next._childLineDelta &&
           (isHeadingSlugResolved(prev) || !isHeadingSlugResolved(next)) &&
-          _listEquals(prev._children, next._children)) {
+          _listEquals(prev._children, next._children) &&
+          _sameWrittenInlines(prev._children, next._children)) {
         return prev;
       }
       if (next._childOffsetDelta == 0 && next._childLineDelta == 0) {
@@ -12897,7 +12894,8 @@ MarkdownBlockNode _rebindMatchedBlockBody(
           prev._flagFacts == next._flagFacts &&
           prev._childOffsetDelta == next._childOffsetDelta &&
           prev._childLineDelta == next._childLineDelta &&
-          _listEquals(prev._children, next._children)) {
+          _listEquals(prev._children, next._children) &&
+          _sameWrittenInlines(prev._children, next._children)) {
         return prev;
       }
       if (next._childOffsetDelta == 0 && next._childLineDelta == 0) {
@@ -13449,27 +13447,16 @@ MarkdownBlockNode _rebindMatchedBlockBody(
   }
 }
 
-/// Whether [prev] and [next], two blocks of equal content, were written with
-/// the same raw tags, those of a table's cells and a definition list's terms
-/// aside. Read by an assert.
-bool _sameWrittenTags(MarkdownBlockNode prev, MarkdownBlockNode next) =>
-    sharesFoldSplitGroup(prev, next) &&
-    switch ((prev, next)) {
-      (final ParagraphNode a, final ParagraphNode b) =>
-        !_listEquals(a._children, b._children) ||
-            _sameWrittenInlines(a._children, b._children),
-      (final HeadingNode a, final HeadingNode b) =>
-        !_listEquals(a._children, b._children) ||
-            _sameWrittenInlines(a._children, b._children),
-      _ => true,
-    };
-
 /// Whether the document stream feeds the same nodes for [a] and [b], two
 /// equal inline lists: raw tags that draw nothing leave no mark in either.
 bool _sameWrittenInlines(
   List<MarkdownInlineNode> a,
   List<MarkdownInlineNode> b,
-) => identical(a, b) || _listEquals(foldFeedInlinesOf(a), foldFeedInlinesOf(b));
+) {
+  final List<MarkdownInlineNode> fedA = foldFeedInlinesOf(a);
+  final List<MarkdownInlineNode> fedB = foldFeedInlinesOf(b);
+  return (identical(fedA, a) && identical(fedB, b)) || _listEquals(fedA, fedB);
+}
 
 /// [_sameWrittenInlines] for the cells of two equal table rows.
 bool _sameWrittenCells(List<TableCellNode> a, List<TableCellNode> b) {

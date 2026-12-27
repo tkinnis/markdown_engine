@@ -240,4 +240,23 @@ void main() {
       });
     }
   });
+
+  group('A block inside a node made from HTML is the edited one', () {
+    // Mutation: drop `_sameWrittenInlines` in the paragraph arm of
+    // `_rebindMatchedBlockBody`, and for the heading in the heading arm.
+    for (final (String name, String source, String inserted)
+        in <(String, String, String)>[
+          ('a paragraph under a summary', '<div><summary>\n\ne', '</e>'),
+          ('a paragraph in a list item', '<dd>\n\n1. y', '<td>'),
+          ('a paragraph in a quote', '<summary>\n\n> y', '</e>'),
+          ('a heading in a quote', '<summary>\n\n> # y', '</e>'),
+        ]) {
+      test('with the raw tags it is written with, $name', () {
+        final MarkdownDocument edited = _expectEdits(source, <_Edit>[
+          _edit(source.length, 0, inserted),
+        ], _options());
+        expect(_writtenTags(edited.blocks), <String>[inserted]);
+      });
+    }
+  });
 }
