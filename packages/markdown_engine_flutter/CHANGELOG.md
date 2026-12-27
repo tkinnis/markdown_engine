@@ -4,7 +4,7 @@ Lockstep patch release aligned with `markdown_engine` 0.3.1. The public API is u
 
 ### Fixed
 
-- **HTML Round Several Blocks After a Background Parse (`MarkdownDocumentReader`)**: Under `resolveHtml`, a document of 4,096 characters or more, which `MarkdownDocumentReader` parses in a background isolate, draws as a shorter one does. A link round several blocks was no link, the later blocks of an HTML heading were body text, and bold round several blocks was not bold ([#4](https://github.com/tkinnis/markdown_engine/issues/4)).
+- **HTML Round Several Blocks After a Background Parse (`MarkdownDocumentReader`)**: Under `resolveHtml`, a document of 4,096 characters or more, which `MarkdownDocumentReader` parses in a background isolate, draws as a shorter one does. Every block of an HTML heading round several blocks was drawn as body text, a code block, a formula or the space round a table's cells inside an `<a>` was no link, and a code block inside a `<b>` was not bold ([#4](https://github.com/tkinnis/markdown_engine/issues/4)).
 - **HTML Header Cell `align`**: An `align` on a header cell of an HTML table aligns that cell alone, as in a browser. The cells below it that have no `align` of their own are drawn at the start of their column, where they took the header cell's alignment. A pipe table's delimiter row still aligns the whole column ([#2](https://github.com/tkinnis/markdown_engine/issues/2)).
 
 ## 0.3.0
