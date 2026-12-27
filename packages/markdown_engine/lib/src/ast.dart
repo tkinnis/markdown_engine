@@ -1433,7 +1433,7 @@ final class HtmlInheritedContext {
     this.wrappers = const <HtmlWrapperEntry>[],
     this.headingLevel,
     this.leadsHeadingGroup = false,
-    this.endsHeadingGroup = false,
+    this.endsHeadingLevel,
     this.restOmitted = false,
   });
 
@@ -1442,17 +1442,22 @@ final class HtmlInheritedContext {
 
   /// Whether the block is the heading of an HTML heading element whose later
   /// blocks follow it, the last of them ending the group
-  /// ([endsHeadingGroup]). Those blocks can stand in other blocks than the
+  /// ([endsHeadingLevel]). Those blocks can stand in other blocks than the
   /// one that holds the heading.
   final bool leadsHeadingGroup;
-  final bool endsHeadingGroup;
+
+  /// The level of the heading group the block ends, which has the rule below
+  /// the block, or `null` when it ends none. A block that ends several nested
+  /// groups has the level nearest to 1 of theirs, and [headingLevel], the
+  /// level of its text, is the innermost group's.
+  final int? endsHeadingLevel;
   final bool restOmitted;
 
   bool get isEmpty =>
       wrappers.isEmpty &&
       headingLevel == null &&
       !leadsHeadingGroup &&
-      !endsHeadingGroup &&
+      endsHeadingLevel == null &&
       !restOmitted;
 
   @override
@@ -1461,7 +1466,7 @@ final class HtmlInheritedContext {
       other is HtmlInheritedContext &&
           headingLevel == other.headingLevel &&
           leadsHeadingGroup == other.leadsHeadingGroup &&
-          endsHeadingGroup == other.endsHeadingGroup &&
+          endsHeadingLevel == other.endsHeadingLevel &&
           restOmitted == other.restOmitted &&
           _listEquals(wrappers, other.wrappers);
 
@@ -1470,7 +1475,7 @@ final class HtmlInheritedContext {
     Object.hashAll(wrappers),
     headingLevel,
     leadsHeadingGroup,
-    endsHeadingGroup,
+    endsHeadingLevel,
     restOmitted,
   );
 }

@@ -1058,8 +1058,7 @@ final class MarkdownListRowPlan implements MarkdownRowPlanLink {
         : null;
     final String? headingRuleLastItemId =
         inheritedContext != null &&
-            inheritedContext.endsHeadingGroup &&
-            inheritedContext.headingLevel != null &&
+            inheritedContext.endsHeadingLevel != null &&
             node.items.isNotEmpty
         ? node.items.last.blockId
         : null;
@@ -2374,13 +2373,11 @@ Widget _wrapHtmlInheritedBlock({
       child: result,
     );
   }
-  if (emitHeadingRule &&
-      inherited != null &&
-      inherited.endsHeadingGroup &&
-      inherited.headingLevel != null) {
+  final int? endsHeadingLevel = inherited?.endsHeadingLevel;
+  if (emitHeadingRule && endsHeadingLevel != null) {
     final MarkdownThemeData theme = renderContext.theme;
     final FastTextChrome groupChrome = headingChromeOf(
-      inherited.headingLevel!,
+      endsHeadingLevel,
       theme.blockMetrics,
       theme,
     );

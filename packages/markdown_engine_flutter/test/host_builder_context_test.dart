@@ -1348,7 +1348,7 @@ void main() {
 
     // Mutation: fail to suppress HeadingNode's own rule when split (two rules);
     // reset table bodyStyle to bodyRunFontWeight inside a heading group (Cell
-    // loses headingFontWeight); omit endsHeadingGroup rule (zero rules).
+    // loses headingFontWeight); omit the endsHeadingLevel rule (zero rules).
     testWidgets(
       'split heading groups style member tables and paragraphs in heading typography and draw one closing rule for h1/h2 only',
       (WidgetTester tester) async {
@@ -1621,7 +1621,7 @@ void main() {
         );
         headingQuote = attachHtmlInheritedContext(
           headingQuote,
-          const HtmlInheritedContext(headingLevel: 1, endsHeadingGroup: true),
+          const HtmlInheritedContext(headingLevel: 1, endsHeadingLevel: 1),
         );
         final MarkdownDocument directDoc = createFrozenDocument(
           source: '',

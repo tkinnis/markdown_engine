@@ -372,6 +372,38 @@ void main() {
     }
   });
 
+  // Mutation: draw the rule of the level the last block's text has, not of the
+  // one the block ends (red: the `<h2>` round an `<h3>`).
+  for (final String source in <String>[
+    '<h3><b><h2>\n\nLead\n\nFirst\n\n</h2></b></h3>',
+    '<h3><b><h2>Lead<p>First</p></h2></b></h3>',
+    '<h2>Lead<b><h3><p>First</p></h3></b></h2>',
+    '<h1>Lead<b><h2><p>First</p></h2></b></h1>',
+  ]) {
+    testWidgets('${source.replaceAll('\n', r'\n')} draws one rule, below the '
+        'last block', (WidgetTester tester) async {
+      await _pump(tester, _parse(source));
+      await _expectOneRuleBelow(tester, 'First');
+    });
+  }
+
+  // Mutation: leave the inherited context out of the copy a budget's cut makes
+  // of the last block, `_freshFoldCopy` in the converter (red: no rule).
+  testWidgets('a heading that a budget cuts inside a quote draws one rule', (
+    WidgetTester tester,
+  ) async {
+    await _pump(
+      tester,
+      const MarkdownEngine().parse(
+        '<h2>\n\nFirst\n\n> <p>a</p><p>b</p><p>c</p>\n\n</h2>',
+        options: const MarkdownOptions.github(
+          budgets: MarkdownBudgets(maxHtmlBlocks: 3),
+        ),
+      ),
+    );
+    expect(await _rules(tester), hasLength(1));
+  });
+
   // Mutation: keep the mark of a heading that leads a group in an `Expando`,
   // which belongs to the isolate that wrote it (red: a rule above "First").
   testWidgets('a document parsed in the background draws one rule', (

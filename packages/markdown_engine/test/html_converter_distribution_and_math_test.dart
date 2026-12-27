@@ -467,7 +467,7 @@ void main() {
         final TableNode table = resolved[1] as TableNode;
         expect(
           htmlInheritedContextOf(table),
-          const HtmlInheritedContext(headingLevel: 1, endsHeadingGroup: true),
+          const HtmlInheritedContext(headingLevel: 1, endsHeadingLevel: 1),
         );
 
         final ResolvedHtmlFragment fragment = rawPreResolvedHtmlFragment(
@@ -532,11 +532,11 @@ void main() {
         expect(tailHeading.slug, 'head-cell-tail');
         expect(
           htmlInheritedContextOf(tailGroup.resolvedBlocks[1]),
-          const HtmlInheritedContext(headingLevel: 1, endsHeadingGroup: false),
+          const HtmlInheritedContext(headingLevel: 1),
         );
         expect(
           htmlInheritedContextOf(tailGroup.resolvedBlocks[2]),
-          const HtmlInheritedContext(headingLevel: 1, endsHeadingGroup: true),
+          const HtmlInheritedContext(headingLevel: 1, endsHeadingLevel: 1),
         );
       },
     );
@@ -1029,7 +1029,7 @@ void main() {
         expect(idDiv.toPlainText(), 'x');
         expect(
           htmlInheritedContextOf(idDiv),
-          const HtmlInheritedContext(headingLevel: 1, endsHeadingGroup: true),
+          const HtmlInheritedContext(headingLevel: 1, endsHeadingLevel: 1),
         );
         final ResolvedHtmlFragment idFrag = rawPreResolvedHtmlFragment(idHtml)!;
         expect(idFrag.headingBindings, hasLength(1));
@@ -1063,11 +1063,11 @@ void main() {
         expect(h2.slug, 'c-1');
         expect(
           htmlInheritedContextOf(firstHtml.resolvedBlocks[1] as TableNode),
-          const HtmlInheritedContext(headingLevel: 1, endsHeadingGroup: true),
+          const HtmlInheritedContext(headingLevel: 1, endsHeadingLevel: 1),
         );
         expect(
           htmlInheritedContextOf(secondHtml.resolvedBlocks[1] as TableNode),
-          const HtmlInheritedContext(headingLevel: 1, endsHeadingGroup: true),
+          const HtmlInheritedContext(headingLevel: 1, endsHeadingLevel: 1),
         );
         expect(
           dupDoc.outline.map((MarkdownOutlineItem o) => o.slug).toList(),
@@ -1976,7 +1976,7 @@ void main() {
               HtmlWrapperEntry(kind: HtmlWrapperKind.italic, tagName: 'i'),
             ],
             headingLevel: 1,
-            endsHeadingGroup: true,
+            endsHeadingLevel: 1,
           ),
         );
       },

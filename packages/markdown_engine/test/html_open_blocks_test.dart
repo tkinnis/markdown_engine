@@ -241,7 +241,7 @@ void main() {
           final TableNode table = blocks[1] as TableNode;
           final HtmlInheritedContext? context = htmlInheritedContextOf(table);
           expect(context?.headingLevel, 1);
-          expect(context?.endsHeadingGroup, isTrue);
+          expect(context?.endsHeadingLevel, isNotNull);
         },
       );
 
@@ -357,7 +357,7 @@ void main() {
       final HeadingNode heading = blocks[0] as HeadingNode;
       expect(heading.text, 'Head In head');
       expect(heading.slug, 'head-in-headin-heading');
-      expect(htmlInheritedContextOf(blocks[1])?.endsHeadingGroup, isTrue);
+      expect(htmlInheritedContextOf(blocks[1])?.endsHeadingLevel, isNotNull);
     });
   });
 

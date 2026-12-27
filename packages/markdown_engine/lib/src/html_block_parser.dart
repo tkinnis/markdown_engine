@@ -1,4 +1,5 @@
 import 'dart:collection';
+import 'dart:math' as math;
 import 'dart:typed_data';
 
 import 'package:meta/meta.dart';
@@ -4845,16 +4846,11 @@ final class _HtmlAstBuilder {
   /// [block] under the wrappers and the heading level the conversion stands
   /// in: [block] itself when it stands in none.
   @useResult
-  T _withActiveContext<T extends MarkdownBlockNode>(
-    T block, {
-    bool endsHeadingGroup = false,
-  }) {
+  T _withActiveContext<T extends MarkdownBlockNode>(T block) {
     if (!_resolveHtml) {
       return block;
     }
-    if (_activeWrappers.isEmpty &&
-        _activeHeadingLevel == null &&
-        !endsHeadingGroup) {
+    if (_activeWrappers.isEmpty && _activeHeadingLevel == null) {
       return block;
     }
     return _standsFor(
@@ -4868,7 +4864,6 @@ final class _HtmlAstBuilder {
                   List<HtmlWrapperEntry>.of(_activeWrappers),
                 ),
           headingLevel: _activeHeadingLevel,
-          endsHeadingGroup: endsHeadingGroup,
         ),
       ),
     );
@@ -4901,25 +4896,15 @@ final class _HtmlAstBuilder {
     }
   }
 
-  void _attachActiveContextRange(
-    List<MarkdownBlockNode> out,
-    int startIndex, {
-    bool endsHeadingGroupOnLast = false,
-  }) {
+  void _attachActiveContextRange(List<MarkdownBlockNode> out, int startIndex) {
     if (!_resolveHtml) {
       return;
     }
-    if (_activeWrappers.isEmpty &&
-        _activeHeadingLevel == null &&
-        !endsHeadingGroupOnLast) {
+    if (_activeWrappers.isEmpty && _activeHeadingLevel == null) {
       return;
     }
     for (int i = startIndex; i < out.length; i++) {
-      final bool isLast = i == out.length - 1;
-      out[i] = _withActiveContext(
-        out[i],
-        endsHeadingGroup: endsHeadingGroupOnLast && isLast,
-      );
+      out[i] = _withActiveContext(out[i]);
     }
   }
 
@@ -5565,7 +5550,7 @@ final class _HtmlAstBuilder {
           wrappers: prev?.wrappers ?? const <HtmlWrapperEntry>[],
           headingLevel: prev?.headingLevel,
           leadsHeadingGroup: prev?.leadsHeadingGroup ?? false,
-          endsHeadingGroup: prev?.endsHeadingGroup ?? false,
+          endsHeadingLevel: prev?.endsHeadingLevel,
           restOmitted: true,
         ),
       ),
@@ -7619,7 +7604,7 @@ final class _HtmlAstBuilder {
                 : wrappers,
             headingLevel: level,
             leadsHeadingGroup: prev?.leadsHeadingGroup ?? false,
-            endsHeadingGroup: prev?.endsHeadingGroup ?? false,
+            endsHeadingLevel: prev?.endsHeadingLevel,
             restOmitted: prev?.restOmitted ?? false,
           ),
         );
@@ -8256,7 +8241,7 @@ final class _HtmlAstBuilder {
           wrappers: prev?.wrappers ?? const <HtmlWrapperEntry>[],
           headingLevel: prev?.headingLevel,
           leadsHeadingGroup: true,
-          endsHeadingGroup: prev?.endsHeadingGroup ?? false,
+          endsHeadingLevel: prev?.endsHeadingLevel,
           restOmitted: prev?.restOmitted ?? false,
         ),
       ),
@@ -8278,6 +8263,8 @@ final class _HtmlAstBuilder {
     required List<HtmlWrapperEntry> wrappers,
   }) {
     final MarkdownBlockNode fresh = _freshFoldCopy(block, wrap: false);
+    final HtmlInheritedContext? prev = htmlInheritedContextOf(block);
+    final int? ended = prev?.endsHeadingLevel;
     final MarkdownBlockNode copy = attachHtmlInheritedContext(
       carryRunAttachment(
         block,
@@ -8286,11 +8273,11 @@ final class _HtmlAstBuilder {
             : fresh,
       ),
       HtmlInheritedContext(
-        wrappers: htmlInheritedContextOf(block)?.wrappers ?? wrappers,
-        headingLevel: level,
-        leadsHeadingGroup:
-            htmlInheritedContextOf(block)?.leadsHeadingGroup ?? false,
-        endsHeadingGroup: true,
+        wrappers: prev?.wrappers ?? wrappers,
+        headingLevel: prev?.headingLevel ?? level,
+        leadsHeadingGroup: prev?.leadsHeadingGroup ?? false,
+        endsHeadingLevel: ended == null ? level : math.min(ended, level),
+        restOmitted: prev?.restOmitted ?? false,
       ),
     );
     if (block is HeadingNode) {

@@ -221,11 +221,11 @@ void main() {
         );
         const HtmlInheritedContext h1Ctx = HtmlInheritedContext(
           headingLevel: 1,
-          endsHeadingGroup: true,
+          endsHeadingLevel: 1,
         );
         const HtmlInheritedContext h3Ctx = HtmlInheritedContext(
           headingLevel: 3,
-          endsHeadingGroup: true,
+          endsHeadingLevel: 3,
         );
 
         final CodeBlockNode sharedNestedCode = createFrozenCodeBlockNode(
@@ -848,7 +848,7 @@ void main() {
         );
         headingList = attachHtmlInheritedContext(
           headingList,
-          const HtmlInheritedContext(headingLevel: 1, endsHeadingGroup: true),
+          const HtmlInheritedContext(headingLevel: 1, endsHeadingLevel: 1),
         );
         final MarkdownDocument headingDoc = createFrozenDocument(
           source: '',
@@ -1457,7 +1457,7 @@ void main() {
       );
       wrappedTable = attachHtmlInheritedContext(
         wrappedTable,
-        const HtmlInheritedContext(headingLevel: 1, endsHeadingGroup: true),
+        const HtmlInheritedContext(headingLevel: 1, endsHeadingLevel: 1),
       );
 
       expect(isCanvasSupportedBlock(plainTable, delegates), isTrue);

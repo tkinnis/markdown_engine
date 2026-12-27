@@ -1755,7 +1755,7 @@ void main() {
       final ListNode list =
           (doc.blocks.single as HtmlBlockNode).resolvedBlocks.last as ListNode;
       expect(list.items, hasLength(20));
-      expect(htmlInheritedContextOf(list)?.endsHeadingGroup, isTrue);
+      expect(htmlInheritedContextOf(list)?.endsHeadingLevel, isNotNull);
       await _pumpRows(tester, doc, virtualize: false);
       expect(_text(fiveItems), findsOneWidget);
       final Rect whole = _leafRect(tester, fiveItems);
