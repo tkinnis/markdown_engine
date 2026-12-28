@@ -850,7 +850,7 @@ List<MarkdownBlockNode> writeBackFoldBlocks(
     final Set<String> given = <String>{};
     final Set<int> places = <int>{};
     for (final int k in renamed) {
-      _addBlockIds(foldBlocks[k], given);
+      addBlockIds(foldBlocks[k], given);
       places.add(origins[k]);
     }
     bool free = true;
@@ -892,11 +892,12 @@ bool holdSameBlockIds(MarkdownBlockNode a, MarkdownBlockNode b) {
   return !nested.moveNext();
 }
 
-void _addBlockIds(MarkdownBlockNode block, Set<String> ids) {
+/// Adds the ids [block] and the blocks nested in it hold to [ids].
+void addBlockIds(MarkdownBlockNode block, Set<String> ids) {
   ids.add(block.blockId);
   for (final List<MarkdownBlockNode> list in childBlockListsOf(block)) {
     for (final MarkdownBlockNode child in list) {
-      _addBlockIds(child, ids);
+      addBlockIds(child, ids);
     }
   }
 }

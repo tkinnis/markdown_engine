@@ -453,14 +453,20 @@ void main() {
     // Mutation: in `FallbackIdCarryOver.writeFoldView`, carry a node whose
     // Markdown block holds another id.
     test('and keeps it where its Markdown block holds another', () {
-      const String first = '<h2>\n\na\n\n# a\n# a<p>';
-      final List<_Edit> typed = <_Edit>[_edit(16, 0, '<p>')];
-      final String source = first.replaceFirst('<p>', '');
-      final MarkdownDocument before = _expectEdits(source, typed, _options());
-      final MarkdownDocument after = _expectEdits(source, <_Edit>[
-        ...typed,
-        _edit(first.length, 0, '\n\nx[^1]\n\n[^1]: n'),
+      const String source = '<h2>\n\na\n\n# a\n# a\n\ny\n\nz';
+      final _Edit typed = _edit(16, 0, '<p>');
+      final MarkdownDocument before = _expectEdits(source, <_Edit>[
+        typed,
       ], _options());
+      final MarkdownDocument after = _expectEdits(source, <_Edit>[
+        typed,
+        _edit(source.length + 3, 0, '\n\nx[^1]\n\n[^1]: n'),
+      ], _options());
+      expect(before.blocks[3], isA<HeadingNode>());
+      expect(
+        documentMarkdownLayer(before)[3].blockId,
+        isNot(before.blocks[3].blockId),
+      );
       expect(after.blocks[3].blockId, before.blocks[3].blockId);
     });
 
@@ -476,9 +482,32 @@ void main() {
     // Mutation: in `_pairChangedBlock`, pair an HTML block that gathers the
     // blocks of a run as a leaf.
     test('where an HTML block goes on to hold other Markdown blocks', () {
-      _expectEdits('<blockquote>[^1]\n\n[^1]:', <_Edit>[
+      _expectEdits('<blockquote>\n\nz', <_Edit>[
         _edit(12, 0, '\n\n'),
+        _edit(14, 0, '*<details>'),
       ], _options());
+    });
+
+    // Mutation: in `reconcileFallbackWindow`, leave the definitions the ids
+    // the blocks of the window were given.
+    test('where a definition was written open into the document', () {
+      _expectEdits('<h3>\n\n[^1]\n[^1]:n\n<ol>', <_Edit>[
+        _edit(18, 1, '\n'),
+      ], _options(blockDepth: 2, inlineDepth: 1));
+    });
+
+    // Mutation: the one above.
+    test('where a definition loses its last reference', () {
+      final MarkdownDocument document = _expectEdits(
+        '<details>\n\n[^1]\n[^1]:',
+        <_Edit>[_edit(14, 0, '[^2]\n[^2]:')],
+        _options(),
+      );
+      expect(document.footnotes, hasLength(2));
+      expect(
+        document.footnotes[0].blockId,
+        isNot(document.footnotes[1].blockId),
+      );
     });
 
     // Mutation: in `IncrementalMarkdownParser._fullReparseWithWindow`, parse

@@ -281,6 +281,10 @@ final class FallbackIdCarryOver {
   Uint8List? _foldCarriedTopMask;
   int? _foldUncarriedTopCount;
 
+  /// Whether a run of either document gives the fold a view of its own,
+  /// beside the Markdown one ([writeFoldView]).
+  bool get hasFoldView => _foldUsedPrevMask != null;
+
   /// Fold-view counterpart to [usedPrevMask]; aliases [usedPrevMask] when no
   /// HTML run splits the fold view from [prevBlocks].
   Uint8List get foldUsedPrevMask => _foldUsedPrevMask ?? usedPrevMask;

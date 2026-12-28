@@ -8,6 +8,7 @@ import 'debug_counters.dart';
 import 'document.dart';
 import 'html_block_parser.dart'
     show ResolvedHtmlFragment, withResolvedHtmlFragmentBlocks;
+import 'html_fold.dart' show addBlockIds;
 import 'inline_parser.dart' show FallbackIdCarryOver;
 import 'options.dart';
 
@@ -1522,6 +1523,33 @@ reconcileFallbackWindow({
       if (!identical(resolved, nextDef)) {
         outFootnotes ??= List<FootnoteDefinitionNode>.of(nextFootnotes);
         outFootnotes[i] = resolved;
+        if (i < citedCount) {
+          anyCitedFootnoteChanged = true;
+        }
+      }
+    }
+  }
+
+  // A run can take the blocks of the previous document's definitions into the
+  // window, which pairs them by content, while a definition takes its ids by
+  // its label. The window's blocks were given theirs first, so a definition
+  // that holds one of those takes another.
+  if (carry.hasFoldView && carry.foldUncarriedTopCount > 0) {
+    final Set<String> given = <String>{};
+    for (int n = 0; n < nonFnNextLen; n++) {
+      if (carry.foldCarriedTopMask[n] == 0) {
+        addBlockIds((outBlocks ?? nextBlocks)[n], given);
+      }
+    }
+    for (int i = footnoteStart; i < nextFootnotes.length; i++) {
+      final FootnoteDefinitionNode def = (outFootnotes ?? nextFootnotes)[i];
+      final MarkdownBlockNode resolved = rebindBlockIdsWithAllocator(
+        def,
+        (String id) => given.contains(id) ? allocateFreshId(id) : id,
+      );
+      if (!identical(resolved, def)) {
+        outFootnotes ??= List<FootnoteDefinitionNode>.of(nextFootnotes);
+        outFootnotes[i] = resolved as FootnoteDefinitionNode;
         if (i < citedCount) {
           anyCitedFootnoteChanged = true;
         }
