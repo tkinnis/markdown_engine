@@ -12,6 +12,7 @@ Lockstep patch release aligned with `markdown_engine_flutter` 0.3.1. The public 
 - **Empty Lists, Quotes and Footnotes Inside an HTML Element**: Under `resolveHtml`, a list or a quote with nothing in it that stands in an HTML heading or an inline element holds that context in the tree, as one with content does. So does a footnote section whose notes are all empty. A full parse left it out and an edit gave it. An edit of the HTML before a list item or a quote also reaches the HTML text inside it, which kept the heading or element it stood in before the edit ([#10](https://github.com/tkinnis/markdown_engine/issues/10)).
 - **Text Typed After a Quote That Leaves an HTML Element Open**: Under `resolveHtml`, a block added by an edit after a quote or an alert at the document's end, such as `> a <b>bold`, stands in the element the quote leaves open, as in a full parse. The edit left it outside ([#11](https://github.com/tkinnis/markdown_engine/issues/11)).
 - **One Block Id for Each Block After an Edit**: Under `resolveHtml`, an edit inside HTML, or of a document with footnotes, no longer gives two blocks of a document the same `blockId`. A debug build could stop on an assertion at the next edit ([#12](https://github.com/tkinnis/markdown_engine/issues/12)).
+- **Block Ids in Definition Lists and Table Cells**: An edit in a definition list, or in a table whose cells hold blocks, keeps the `blockId` of the blocks inside it, as in a quote or a list. Every block of the definitions took a new id at each edit.
 
 ## 0.3.0
 

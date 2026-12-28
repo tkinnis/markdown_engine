@@ -243,6 +243,24 @@ void main() {
         });
       }
 
+      // Mutation: in `_pairNestedBlockLists`, pair with no previous blocks.
+      test('a definition and the paragraphs of the other definitions', () {
+        const String src = 'Term\n: first\n\n  second\n: third\n\nB\n';
+        List<String> idsOf(IncrementalParseResult r) => <String>[
+          for (final MarkdownBlockNode b in _allBlocks(r.document)) b.blockId,
+        ];
+        final IncrementalParseResult r0 = parser.parseIncremental(src);
+        final int at = src.indexOf('first');
+        final IncrementalParseResult r1 = _key(parser, r0, at, 'x');
+        final IncrementalParseResult r2 = _key(parser, r1, at + 1, 'y');
+        expect(idsOf(r1), idsOf(r0));
+        expect(idsOf(r2), idsOf(r0));
+        expect(
+          r2.document.toHtml(),
+          _engine.parse(r2.document.source).toHtml(),
+        );
+      });
+
       test('a list item and its paragraph', () {
         const String src = 'intro\n\n- one\n- two\n- three\n\nlast para\n';
         final IncrementalParseResult r0 = parser.parseIncremental(src);
