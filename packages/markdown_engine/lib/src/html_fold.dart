@@ -848,14 +848,21 @@ List<MarkdownBlockNode> writeBackFoldBlocks(
   }
   if (renamed != null) {
     final Set<String> given = <String>{};
-    final Set<int> places = <int>{};
     for (final int k in renamed) {
       addBlockIds(foldBlocks[k], given);
-      places.add(origins[k]);
+    }
+    // A block outside every run that keeps its ids shares them with its fold
+    // node, and the fold layer holds an id once: the blocks a run holds are
+    // the ones that can hold a given id.
+    final Uint8List outside = Uint8List(markdownLayer.length);
+    for (final int m in origins) {
+      if (m >= 0 && m < outside.length) {
+        outside[m] = 1;
+      }
     }
     bool free = true;
     for (int m = 0; free && m < markdownLayer.length; m++) {
-      free = places.contains(m) || !_holdsAnyBlockId(markdownLayer[m], given);
+      free = outside[m] != 0 || !_holdsAnyBlockId(markdownLayer[m], given);
     }
     if (free) {
       out ??= List<MarkdownBlockNode>.of(markdownLayer);
@@ -893,11 +900,16 @@ void addBlockIds(MarkdownBlockNode block, Set<String> ids) {
   }
 }
 
-bool _holdsAnyBlockId(MarkdownBlockNode block, Set<String> ids) =>
-    ids.contains(block.blockId) ||
-    _blocksWithOwnIds(
-      block,
-    ).any((MarkdownBlockNode child) => _holdsAnyBlockId(child, ids));
+bool _holdsAnyBlockId(MarkdownBlockNode block, Set<String> ids) {
+  assert(() {
+    _blockIdReads.current?.count++;
+    return true;
+  }());
+  return ids.contains(block.blockId) ||
+      _blocksWithOwnIds(
+        block,
+      ).any((MarkdownBlockNode child) => _holdsAnyBlockId(child, ids));
+}
 
 /// The blocks [block] holds, but for those an HTML block is converted to:
 /// their ids are made from its own, so they are one block's when it is, and
@@ -911,6 +923,20 @@ Iterable<MarkdownBlockNode> _blocksWithOwnIds(MarkdownBlockNode block) {
           block,
         ).expand((List<MarkdownBlockNode> blocks) => blocks)
       : const <MarkdownBlockNode>[];
+}
+
+final DebugCounterSlot<DebugStepCount> _blockIdReads =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Runs [action] and returns its result paired with the number of blocks of
+/// the Markdown layer, nested ones included, [writeBackFoldBlocks] read
+/// inside [action] for an id a fold node would take. Counted in debug builds
+/// only.
+@visibleForTesting
+(T, int) countBlockIdReads<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _blockIdReads.run(counter, action);
+  return (result, counter.count);
 }
 
 final DebugCounterSlot<DebugStepCount> _foldWalkedBlocks =

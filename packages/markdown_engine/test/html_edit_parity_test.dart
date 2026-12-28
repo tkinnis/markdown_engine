@@ -14,6 +14,7 @@ import 'package:markdown_engine/src/html_block_parser.dart'
         buildHtmlTree,
         foldFeedInlinesOfHolder,
         foldSplitGroupAt;
+import 'package:markdown_engine/src/html_fold.dart' show countBlockIdReads;
 import 'package:test/test.dart';
 
 import 'support/html_tree_dump.dart';
@@ -693,6 +694,25 @@ void main() {
         _idsOf(_engine.parse(source, options: _options()).blocks),
       );
     });
+  });
+
+  // Mutation: in `writeBackFoldBlocks`, read every block of the Markdown
+  // layer that keeps its ids, inside a run or not.
+  test('Blocks outside every run are not read for the ids inside one', () {
+    int readsAt(int quotes) {
+      final String source = '${'> # a\n\n' * quotes}<h2>\n\na\n\n# a\n# a';
+      final (MarkdownDocument _, int reads) = countBlockIdReads(
+        () => _expectEdits(source, <_Edit>[
+          _edit(source.length, 0, 'x'),
+          _edit(source.length + 1, 0, 'y'),
+        ], _options()),
+      );
+      return reads;
+    }
+
+    final int few = readsAt(10);
+    expect(few, greaterThan(0));
+    expect(readsAt(40), few);
   });
 
   // Mutations: any of those the tests above name for an edit.
