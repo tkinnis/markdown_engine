@@ -13828,9 +13828,13 @@ MarkdownBlockNode _rebindBlockIdsWithAllocatorBody(
       if (gathered == null) {
         return _rebindLeafBlockId(node, assignedId)!;
       }
+      // The blocks made from its tags keep ids made from its own.
+      final String prefix = '${node.blockId}-';
       final List<MarkdownBlockNode> rebound = _rebindBlockListIds(
         gathered,
-        allocateId,
+        (String id) => id.startsWith(prefix)
+            ? '$assignedId-${id.substring(prefix.length)}'
+            : allocateId(id),
       );
       if (assignedId == node.blockId && identical(rebound, gathered)) {
         return node;

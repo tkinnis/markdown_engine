@@ -17,11 +17,7 @@ import 'package:markdown_engine/src/html_block_parser.dart'
 import 'package:markdown_engine/src/inline_parser.dart'
     show FallbackIdCarryOver, Phase2Result, parseInlines;
 import 'package:markdown_engine/src/reconcile.dart'
-    show
-        maxIdGenerationInBlock,
-        maxIdGenerationInDoc,
-        reconcileBlockIds,
-        reconcileFallbackWindow;
+    show maxIdGenerationInBlock, reconcileBlockIds, reconcileFallbackWindow;
 import 'package:test/test.dart';
 
 SourceSpan _lineSpan(int startLine, int endLine, [int offsetBase = 0]) =>
@@ -3123,6 +3119,15 @@ void main() {
     test(
       'the fallback carry reads the previous section from the fold view',
       () {
+        List<String> blockIds(List<MarkdownBlockNode> blocks) => <String>[
+          for (final MarkdownBlockNode block in blocks) ...<String>[
+            block.blockId,
+            for (final List<MarkdownBlockNode> children in childBlockListsOf(
+              block,
+            ))
+              ...blockIds(children),
+          ],
+        ];
         for (final String source in <String>[
           divFootnotes,
           '<b>\n\nText with a note.[^1]\n\nMore text.\n\n[^1]: The note.\n',
@@ -3159,8 +3164,8 @@ void main() {
           )!.section;
           expect(rebuilt.blockId, public.blockId, reason: source);
           expect(
-            maxIdGenerationInDoc(result.edited.document),
-            maxIdGenerationInDoc(result.first.document),
+            blockIds(result.edited.document.blocks),
+            blockIds(result.first.document.blocks),
             reason: source,
           );
           expectFullParse(result.edited.document, result.after);
