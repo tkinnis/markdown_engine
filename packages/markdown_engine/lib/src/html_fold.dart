@@ -644,29 +644,32 @@ final class HtmlRunIndex {
   /// from after it.
   bool resumesAt(int index, int length) {
     if (index >= length) {
-      return !_openAtEnd(length);
+      return _runAtEnd(length) == null;
     }
     return _topRunAround(index) == null || snapshots.at(index) != null;
   }
 
-  /// Whether a run is open, or may be ([_openAtEnd]), at the boundary
+  /// Whether a run is open, or may be ([_runAtEnd]), at the boundary
   /// before Markdown-layer block [index] of a layer of [length] blocks: the
   /// stream is off base there.
-  bool openAt(int index, int length) =>
-      index >= length ? _openAtEnd(length) : _topRunAround(index) != null;
+  bool openAt(int index, int length) => index >= length
+      ? _runAtEnd(length) != null
+      : _topRunAround(index) != null;
 
-  /// Whether a run may be open where a layer of [length] blocks ends: one
-  /// that reaches the end, or one whose home is inside the last block and
-  /// that ends off base.
-  bool _openAtEnd(int length) {
-    for (final HtmlFoldRun run in runs) {
+  /// The run that may be open where a layer of [length] blocks ends, which
+  /// blocks added there go on in: one that reaches the end, or one whose
+  /// home is inside the last block and that ends off base. `null` when the
+  /// stream is at base there.
+  HtmlFoldRun? _runAtEnd(int length) {
+    for (int i = runs.length - 1; i >= 0; i--) {
+      final HtmlFoldRun run = runs[i];
       if (run.homePath.isEmpty
           ? run.markdownEnd >= length
           : run.homePath[0] >= length - 1 && !run.tree.endsAtRunBase) {
-        return true;
+        return run;
       }
     }
-    return false;
+    return null;
   }
 
   /// The run open at the boundary before Markdown-layer block [index], or
@@ -1877,22 +1880,25 @@ final class _HtmlFoldWalk {
     required bool resume,
     required bool keepsBindings,
   }) {
-    // A run that reached the previous document's end may have ended off
-    // base, so blocks added after it go on in it.
-    HtmlFoldRun? around = previous._topRunAround(editIndex);
-    if (around == null && editIndex == previousLength) {
-      for (final HtmlFoldRun run in previous.runs) {
-        if (run.homePath.isEmpty && run.markdownEnd == previousLength) {
-          around = run;
-        }
-      }
+    HtmlFoldRun? around = editIndex < previousLength
+        ? previous._topRunAround(editIndex)
+        : previous._runAtEnd(previousLength);
+    final int windowStart;
+    final int foldStart;
+    if (around != null && around.homePath.isNotEmpty) {
+      // The run goes on past its home, so the block that holds its home is
+      // walked again, from base before it.
+      windowStart = around.homePath[0];
+      foldStart = around.foldHomePath[0];
+      around = null;
+    } else {
+      windowStart = around?.markdownStart ?? editIndex;
+      foldStart = around?.foldStart ?? previous._foldIndexOf(editIndex);
     }
-    final int windowStart = around?.markdownStart ?? editIndex;
     // A run walked again from its start goes on being the previous fold's
     // run.
     _continuedLineage = around?.lineage;
     _continuedFrom = windowStart;
-    final int foldStart = around?.foldStart ?? previous._foldIndexOf(editIndex);
     final HtmlFoldSnapshots previousSnapshots = previous.snapshots;
     int begin = windowStart;
     if (around != null && resume) {

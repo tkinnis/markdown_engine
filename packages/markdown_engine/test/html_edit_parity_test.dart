@@ -387,6 +387,35 @@ void main() {
     });
   });
 
+  group('A block added at the end goes on in the element left open', () {
+    // Mutation: in `_HtmlFoldWalk._place`, take the run at the end of the
+    // previous layer only when its home is the top level.
+    for (final String open in <String>[
+      '> a <b>bold',
+      '> > a <b>bold',
+      '> - a <b>bold',
+      '> a\n>\n> <i>',
+      '> [!NOTE]\n> a <b>bold',
+      '- a <b>bold',
+      '- > a <b>bold',
+      '> <i>x</i>\n>\n> a <b>bold',
+    ]) {
+      test('after $open', () {
+        final String first = 'z\n\n$open\n\n';
+        final MarkdownDocument edited = _expectEdits(first, <_Edit>[
+          _edit(first.length, 0, 'next'),
+          _edit(first.length + 4, 0, '\n\nlast'),
+          _edit(first.length, 10, ''),
+          _edit(first.length, 0, '# n'),
+        ], _options());
+        expect(
+          htmlInheritedContextOf(edited.blocks.last)?.wrappers,
+          isNotEmpty,
+        );
+      });
+    }
+  });
+
   // Mutations: any of those the tests above name for an edit.
   //
   // Left out, as an edit and a full parse of them can differ, or an assert
