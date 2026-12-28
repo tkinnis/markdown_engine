@@ -453,30 +453,44 @@ void main() {
     // Mutation: in `FallbackIdCarryOver.writeFoldView`, carry a node whose
     // Markdown block holds another id.
     test('and keeps it where its Markdown block holds another', () {
-      const String source = '<h2>\n\na\n\n# a\n# a\n\ny\n\nz';
-      final _Edit typed = _edit(16, 0, '<p>');
+      const String source = '<h2>\n\na\n\na\n# a\n\ny\n\nx[^1]\n\n[^1]: n\n\nz';
+      final _Edit typed = _edit(0, 0, '\n\n# a\n\n');
       final MarkdownDocument before = _expectEdits(source, <_Edit>[
         typed,
       ], _options());
       final MarkdownDocument after = _expectEdits(source, <_Edit>[
         typed,
-        _edit(source.length + 3, 0, '\n\nx[^1]\n\n[^1]: n'),
+        _edit(10, 0, '</div>'),
       ], _options());
-      expect(before.blocks[3], isA<HeadingNode>());
       expect(
-        documentMarkdownLayer(before)[3].blockId,
-        isNot(before.blocks[3].blockId),
+        documentMarkdownLayer(before).first.blockId,
+        isNot(before.blocks.first.blockId),
       );
-      expect(after.blocks[3].blockId, before.blocks[3].blockId);
+      expect(after.blocks.first.blockId, before.blocks.first.blockId);
     });
 
     // Mutation: in `_rebindBlockIdsWithAllocatorBody`, rebind an HTML block
     // that gathers the blocks of a run as a leaf.
-    test('where an HTML block holds Markdown blocks', () {
-      _expectEdits('<li\n[]:\n\nb', <_Edit>[
-        _edit(5, 0, '>'),
-        _edit(6, 0, '\n\n'),
-      ], _options());
+    test('where an HTML block comes to hold a Markdown block', () {
+      _expectEdits('\n\nb', <_Edit>[_edit(0, 0, 'b<blockquote>')], _options());
+    });
+
+    // Mutation: in the `HtmlBlockNode` case of `_rebindMatchedBlockBody`, give
+    // the block the gathered blocks as they are.
+    test('and keeps it inside an HTML block the edit leaves as it was', () {
+      const String source = '</ul>\na\n\nz';
+      final MarkdownOptions options = _options(blockDepth: 2, inlineDepth: 1);
+      final MarkdownBlockNode before = const MarkdownEngine()
+          .parse(source, options: options)
+          .blocks
+          .first;
+      final MarkdownBlockNode after = _expectEdits(source, <_Edit>[
+        _edit(7, 3, ''),
+      ], options).blocks.first;
+      expect(
+        childBlockListsOf(after).single.single.blockId,
+        childBlockListsOf(before).single.single.blockId,
+      );
     });
 
     // Mutation: in `_pairChangedBlock`, pair an HTML block that gathers the

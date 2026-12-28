@@ -827,7 +827,7 @@ final class _IdReservationState {
   }
   final int prevLen = prevEnd - prevStart;
   final int nextLen = nextBlocks.length;
-  if (nextLen == 0) {
+  if (prevLen <= 0 || nextLen == 0) {
     return (blocks: nextBlocks, nextIdGen: initialMaxGen);
   }
 
