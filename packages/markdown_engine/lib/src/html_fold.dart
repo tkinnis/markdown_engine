@@ -876,17 +876,10 @@ bool holdSameBlockIds(MarkdownBlockNode a, MarkdownBlockNode b) {
   if (a.blockId != b.blockId) {
     return false;
   }
-  if (!holdsChildBlockLists(a) && !holdsChildBlockLists(b)) {
-    return true;
-  }
-  final Iterator<MarkdownBlockNode> nested = childBlockListsOf(
-    b,
-  ).expand((List<MarkdownBlockNode> list) => list).iterator;
-  for (final List<MarkdownBlockNode> list in childBlockListsOf(a)) {
-    for (final MarkdownBlockNode child in list) {
-      if (!nested.moveNext() || !holdSameBlockIds(child, nested.current)) {
-        return false;
-      }
+  final Iterator<MarkdownBlockNode> nested = _blocksWithOwnIds(b).iterator;
+  for (final MarkdownBlockNode child in _blocksWithOwnIds(a)) {
+    if (!nested.moveNext() || !holdSameBlockIds(child, nested.current)) {
+      return false;
     }
   }
   return !nested.moveNext();
@@ -895,19 +888,30 @@ bool holdSameBlockIds(MarkdownBlockNode a, MarkdownBlockNode b) {
 /// Adds the ids [block] and the blocks nested in it hold to [ids].
 void addBlockIds(MarkdownBlockNode block, Set<String> ids) {
   ids.add(block.blockId);
-  for (final List<MarkdownBlockNode> list in childBlockListsOf(block)) {
-    for (final MarkdownBlockNode child in list) {
-      addBlockIds(child, ids);
-    }
+  for (final MarkdownBlockNode child in _blocksWithOwnIds(block)) {
+    addBlockIds(child, ids);
   }
 }
 
 bool _holdsAnyBlockId(MarkdownBlockNode block, Set<String> ids) =>
     ids.contains(block.blockId) ||
-    childBlockListsOf(block).any(
-      (List<MarkdownBlockNode> list) =>
-          list.any((MarkdownBlockNode child) => _holdsAnyBlockId(child, ids)),
-    );
+    _blocksWithOwnIds(
+      block,
+    ).any((MarkdownBlockNode child) => _holdsAnyBlockId(child, ids));
+
+/// The blocks [block] holds, but for those an HTML block is converted to:
+/// their ids are made from its own, so they are one block's when it is, and
+/// a fragment left to its first reader is not read for them.
+Iterable<MarkdownBlockNode> _blocksWithOwnIds(MarkdownBlockNode block) {
+  if (block is HtmlBlockNode) {
+    return gatheredRunBlocksOf(block) ?? const <MarkdownBlockNode>[];
+  }
+  return holdsChildBlockLists(block)
+      ? childBlockListsOf(
+          block,
+        ).expand((List<MarkdownBlockNode> blocks) => blocks)
+      : const <MarkdownBlockNode>[];
+}
 
 final DebugCounterSlot<DebugStepCount> _foldWalkedBlocks =
     DebugCounterSlot<DebugStepCount>();
