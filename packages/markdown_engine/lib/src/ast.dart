@@ -12668,9 +12668,9 @@ _rebindMatchedTableCells(
   );
 }
 
-({List<TableCellNode> cells, bool changed}) _rebindTableCellsIds(
+({List<TableCellNode> cells, bool changed}) _rebindTableCellBlocks(
   List<TableCellNode> cells,
-  String Function(String currentId) allocateId,
+  List<MarkdownBlockNode> Function(List<MarkdownBlockNode> blocks) rebind,
 ) {
   List<TableCellNode>? out;
   for (int i = 0; i < cells.length; i++) {
@@ -12679,10 +12679,7 @@ _rebindMatchedTableCells(
     if (blocks.isEmpty) {
       continue;
     }
-    final List<MarkdownBlockNode> rebound = _rebindBlockListIds(
-      blocks,
-      allocateId,
-    );
+    final List<MarkdownBlockNode> rebound = rebind(blocks);
     if (!identical(rebound, blocks)) {
       out ??= List<TableCellNode>.of(cells);
       out[i] = rebindFrozenTableCell(
@@ -13849,47 +13846,11 @@ MarkdownBlockNode _rebindBlockIdsWithAllocatorBody(
       if (!tableHoldsBlocks(node)) {
         return _rebindLeafBlockId(node, assignedId)!;
       }
-      final List<List<MarkdownBlockNode>> captions = node.captions;
-      List<List<MarkdownBlockNode>>? reboundCaptions;
-      for (int c = 0; c < captions.length; c++) {
-        final List<MarkdownBlockNode> rCap = _rebindBlockListIds(
-          captions[c],
-          allocateId,
-        );
-        if (!identical(rCap, captions[c])) {
-          reboundCaptions ??= List<List<MarkdownBlockNode>>.of(captions);
-          reboundCaptions[c] = rCap;
-        }
-      }
-      final ({List<TableCellNode> cells, bool changed}) reboundHeaders =
-          _rebindTableCellsIds(node.headers, allocateId);
-      final List<List<TableCellNode>> rows = node.rows;
-      List<List<TableCellNode>>? reboundRows;
-      for (int r = 0; r < rows.length; r++) {
-        final ({List<TableCellNode> cells, bool changed}) res =
-            _rebindTableCellsIds(rows[r], allocateId);
-        if (res.changed) {
-          reboundRows ??= List<List<TableCellNode>>.of(rows);
-          reboundRows[r] = res.cells;
-        }
-      }
-      if (assignedId == node.blockId &&
-          reboundCaptions == null &&
-          !reboundHeaders.changed &&
-          reboundRows == null) {
-        return node;
-      }
-      return rebindFrozenTable(
+      return _rebindTableBlocks(
         node,
-        blockId: assignedId,
-        alignments: _toUniformFrozenList(
-          node._alignments,
-          _emptyFrozenTableAlignments,
-        ),
-        headers: reboundHeaders.cells,
-        rows: _toUniformFrozenTableRows(reboundRows ?? rows),
-        captions: _toUniformFrozenNestedBlocks(reboundCaptions ?? captions),
-        contentIdentity: node.contentIdentity,
+        assignedId,
+        (List<MarkdownBlockNode> blocks) =>
+            _rebindBlockListIds(blocks, allocateId),
       );
     case BlockQuoteNode():
       final List<MarkdownBlockNode> children = node.children;
@@ -14023,46 +13984,11 @@ MarkdownBlockNode _rebindBlockIdsWithAllocatorBody(
         contentIdentity: node.contentIdentity,
       );
     case DefinitionListNode():
-      final List<DefinitionGroup> groups = node.groups;
-      List<DefinitionGroup>? reboundGroups;
-      for (int gi = 0; gi < groups.length; gi++) {
-        final DefinitionGroup g = groups[gi];
-        final List<List<MarkdownBlockNode>> defs = g.definitions;
-        List<List<MarkdownBlockNode>>? reboundDefs;
-        for (int di = 0; di < defs.length; di++) {
-          final List<MarkdownBlockNode> rDef = _rebindBlockListIds(
-            defs[di],
-            allocateId,
-          );
-          if (!identical(rDef, defs[di])) {
-            reboundDefs ??= List<List<MarkdownBlockNode>>.of(defs);
-            reboundDefs[di] = rDef;
-          }
-        }
-        if (reboundDefs != null) {
-          reboundGroups ??= List<DefinitionGroup>.of(groups);
-          reboundGroups[gi] = rebindFrozenDefinitionGroup(
-            g,
-            term: _toUniformFrozenList(g.term, emptyFrozenInlineList),
-            definitions: _toUniformFrozenList(
-              reboundDefs,
-              _emptyFrozenDefBodies,
-            ),
-          );
-        }
-      }
-      if (assignedId == node.blockId && reboundGroups == null) {
-        return node;
-      }
-      final List<DefinitionGroup> finalGroups = _toUniformFrozenList(
-        reboundGroups ?? groups,
-        _emptyFrozenDefGroups,
-      );
-      return rebindFrozenDefinitionList(
+      return _rebindDefinitionBlocks(
         node,
-        blockId: assignedId,
-        groups: finalGroups,
-        contentIdentity: node.contentIdentity,
+        assignedId,
+        (List<MarkdownBlockNode> blocks) =>
+            _rebindBlockListIds(blocks, allocateId),
       );
     case FootnoteDefinitionNode():
       final List<MarkdownBlockNode> children = node.children;
@@ -14110,6 +14036,143 @@ MarkdownBlockNode _rebindBlockIdsWithAllocatorBody(
   }
 }
 
+/// [node] under [assignedId], each list of blocks its captions and cells
+/// hold given by [rebind], called in the order of [_nestedBlocksOf].
+TableNode _rebindTableBlocks(
+  TableNode node,
+  String assignedId,
+  List<MarkdownBlockNode> Function(List<MarkdownBlockNode> blocks) rebind,
+) {
+  final List<List<MarkdownBlockNode>> captions = node.captions;
+  List<List<MarkdownBlockNode>>? reboundCaptions;
+  for (int c = 0; c < captions.length; c++) {
+    final List<MarkdownBlockNode> rCap = rebind(captions[c]);
+    if (!identical(rCap, captions[c])) {
+      reboundCaptions ??= List<List<MarkdownBlockNode>>.of(captions);
+      reboundCaptions[c] = rCap;
+    }
+  }
+  final ({List<TableCellNode> cells, bool changed}) reboundHeaders =
+      _rebindTableCellBlocks(node.headers, rebind);
+  final List<List<TableCellNode>> rows = node.rows;
+  List<List<TableCellNode>>? reboundRows;
+  for (int r = 0; r < rows.length; r++) {
+    final ({List<TableCellNode> cells, bool changed}) res =
+        _rebindTableCellBlocks(rows[r], rebind);
+    if (res.changed) {
+      reboundRows ??= List<List<TableCellNode>>.of(rows);
+      reboundRows[r] = res.cells;
+    }
+  }
+  if (assignedId == node.blockId &&
+      reboundCaptions == null &&
+      !reboundHeaders.changed &&
+      reboundRows == null) {
+    return node;
+  }
+  return rebindFrozenTable(
+    node,
+    blockId: assignedId,
+    alignments: _toUniformFrozenList(
+      node._alignments,
+      _emptyFrozenTableAlignments,
+    ),
+    headers: reboundHeaders.cells,
+    rows: _toUniformFrozenTableRows(reboundRows ?? rows),
+    captions: _toUniformFrozenNestedBlocks(reboundCaptions ?? captions),
+    contentIdentity: node.contentIdentity,
+  );
+}
+
+/// [node] under [assignedId], each list of blocks a definition of it holds
+/// given by [rebind], called in the order of [_nestedBlocksOf].
+DefinitionListNode _rebindDefinitionBlocks(
+  DefinitionListNode node,
+  String assignedId,
+  List<MarkdownBlockNode> Function(List<MarkdownBlockNode> blocks) rebind,
+) {
+  final List<DefinitionGroup> groups = node.groups;
+  List<DefinitionGroup>? reboundGroups;
+  for (int gi = 0; gi < groups.length; gi++) {
+    final DefinitionGroup g = groups[gi];
+    final List<List<MarkdownBlockNode>> defs = g.definitions;
+    List<List<MarkdownBlockNode>>? reboundDefs;
+    for (int di = 0; di < defs.length; di++) {
+      final List<MarkdownBlockNode> rDef = rebind(defs[di]);
+      if (!identical(rDef, defs[di])) {
+        reboundDefs ??= List<List<MarkdownBlockNode>>.of(defs);
+        reboundDefs[di] = rDef;
+      }
+    }
+    if (reboundDefs != null) {
+      reboundGroups ??= List<DefinitionGroup>.of(groups);
+      reboundGroups[gi] = rebindFrozenDefinitionGroup(
+        g,
+        term: _toUniformFrozenList(g.term, emptyFrozenInlineList),
+        definitions: _toUniformFrozenList(reboundDefs, _emptyFrozenDefBodies),
+      );
+    }
+  }
+  if (assignedId == node.blockId && reboundGroups == null) {
+    return node;
+  }
+  final List<DefinitionGroup> finalGroups = _toUniformFrozenList(
+    reboundGroups ?? groups,
+    _emptyFrozenDefGroups,
+  );
+  return rebindFrozenDefinitionList(
+    node,
+    blockId: assignedId,
+    groups: finalGroups,
+    contentIdentity: node.contentIdentity,
+  );
+}
+
+/// The blocks the captions and cells of a table, or the definitions of a
+/// definition list, hold, as one list in document order.
+List<MarkdownBlockNode> _nestedBlocksOf(MarkdownBlockNode node) =>
+    switch (node) {
+      TableNode() => <MarkdownBlockNode>[
+        for (final List<MarkdownBlockNode> caption in node.captions) ...caption,
+        for (final TableCellNode cell in node.headers) ...cell.blocks,
+        for (final List<TableCellNode> row in node.rows)
+          for (final TableCellNode cell in row) ...cell.blocks,
+      ],
+      DefinitionListNode() => <MarkdownBlockNode>[
+        for (final DefinitionGroup group in node.groups)
+          for (final List<MarkdownBlockNode> definition in group.definitions)
+            ...definition,
+      ],
+      _ => const <MarkdownBlockNode>[],
+    };
+
+/// Pairs the blocks of a changed table or definition list with those of the
+/// one it replaces, those of all cells or definitions as one list, so a block
+/// pairs whatever cell or definition it stands in. Answers the function that
+/// gives each list of [next], in the order of [_nestedBlocksOf], its part of
+/// what [children] returns.
+List<MarkdownBlockNode> Function(List<MarkdownBlockNode> blocks)
+_pairNestedBlockLists(
+  MarkdownBlockNode prev,
+  MarkdownBlockNode next,
+  List<MarkdownBlockNode> Function(
+    List<MarkdownBlockNode> prevChildren,
+    List<MarkdownBlockNode> nextChildren,
+  )
+  children,
+) {
+  final List<MarkdownBlockNode> paired = children(
+    _nestedBlocksOf(prev),
+    _nestedBlocksOf(next),
+  );
+  int at = 0;
+  return (List<MarkdownBlockNode> blocks) {
+    final List<MarkdownBlockNode> part = paired.sublist(at, at + blocks.length);
+    at += blocks.length;
+    return _toUniformFrozenList(part, emptyFrozenBlockList);
+  };
+}
+
 /// Package-internal helper pairing a changed block with the block it
 /// replaces: the result has [next]'s content, [SourceSpan]s and
 /// `contentIdentity` under [prev]'s `blockId`, so every cache keyed by
@@ -14118,10 +14181,11 @@ MarkdownBlockNode _rebindBlockIdsWithAllocatorBody(
 /// [prev] and [next] have the same `runtimeType`. A container whose children
 /// form one block list (block quote, alert, list item, details, aligned
 /// block, figure, footnote definition) takes the list [children] returns for
-/// the two child lists; a definition list, block-holding table, or footnote
-/// section keeps [next]'s nested blocks under ids from [allocateId]; a leaf
-/// keeps its own nested content. Lists are paired by the reconciler's list
-/// plan, not here.
+/// the two child lists, and so does a definition list or a block-holding
+/// table for the blocks of all its definitions or cells
+/// ([_pairNestedBlockLists]); a footnote section keeps [next]'s nested blocks
+/// under ids from [allocateId]; a leaf keeps its own nested content. Lists
+/// are paired by the reconciler's list plan, not here.
 MarkdownBlockNode rebindChangedBlock(
   MarkdownBlockNode prev,
   MarkdownBlockNode next, {
@@ -14249,7 +14313,17 @@ MarkdownBlockNode _rebindChangedBlockBody(
         contentIdentity: identity,
       );
     case TableNode():
+      return _rebindTableBlocks(
+        next,
+        id,
+        _pairNestedBlockLists(prev, next, children),
+      );
     case DefinitionListNode():
+      return _rebindDefinitionBlocks(
+        next,
+        id,
+        _pairNestedBlockLists(prev, next, children),
+      );
     case FootnoteSectionNode():
       final String nextId = next.blockId;
       return rebindBlockIdsWithAllocator(

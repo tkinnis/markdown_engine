@@ -29,8 +29,10 @@ _Edit _edit(int at, int length, String insert) =>
 MarkdownOptions _options({
   int blockDepth = MarkdownBudgets.defaultMaxHtmlBlockDepth,
   int inlineDepth = MarkdownBudgets.defaultMaxHtmlInlineDepth,
+  MarkdownHtmlTagSet tagSet = MarkdownHtmlTagSet.github,
 }) => MarkdownOptions(
   resolveHtml: true,
+  htmlTagSet: tagSet,
   smartPunctuation: false,
   budgets: MarkdownBudgets(
     maxHtmlBlockDepth: blockDepth,
@@ -125,6 +127,38 @@ Set<String> _sharedIds(List<MarkdownBlockNode> blocks) {
 
   blocks.forEach(walk);
   return shared;
+}
+
+/// The kind and id of each of [blocks] and of the blocks inside them, in
+/// document order.
+List<String> _idsOf(List<MarkdownBlockNode> blocks) {
+  final List<String> out = <String>[];
+  void walk(MarkdownBlockNode block) {
+    out.add('${block.runtimeType} ${block.blockId}');
+    for (final List<MarkdownBlockNode> list in childBlockListsOf(block)) {
+      list.forEach(walk);
+    }
+  }
+
+  blocks.forEach(walk);
+  return out;
+}
+
+/// The text and id of each of [blocks] and of the blocks inside them, in
+/// document order.
+List<String> _textIds(List<MarkdownBlockNode> blocks) {
+  final List<String> out = <String>[];
+  void walk(MarkdownBlockNode block) {
+    if (block is ParagraphNode || block is ListNode) {
+      out.add('${block.toPlainText().trim()} ${block.blockId}');
+    }
+    for (final List<MarkdownBlockNode> list in childBlockListsOf(block)) {
+      list.forEach(walk);
+    }
+  }
+
+  blocks.forEach(walk);
+  return out;
 }
 
 /// [source] with [edits] made in turn, each compared with a full parse of the
@@ -537,6 +571,97 @@ void main() {
         ],
         _options(),
       );
+    });
+  });
+
+  group('A block the edit leaves as it was keeps its id', () {
+    /// Types three characters into [source] at the last [mark], one at a
+    /// time, and expects every id to stay.
+    void expectTyped(
+      String source,
+      String mark, {
+      MarkdownHtmlTagSet tagSet = MarkdownHtmlTagSet.github,
+    }) {
+      final MarkdownOptions options = _options(tagSet: tagSet);
+      final int at = source.lastIndexOf(mark);
+      final List<_Edit> edits = <_Edit>[
+        _edit(at, 0, 'x'),
+        _edit(at + 1, 0, 'y'),
+        _edit(at + 2, 0, 'z'),
+      ];
+      final List<String> before = _idsOf(
+        _engine.parse(source, options: options).blocks,
+      );
+      for (int count = 1; count <= edits.length; count++) {
+        final MarkdownDocument edited = _expectEdits(
+          source,
+          edits.sublist(0, count),
+          options,
+        );
+        expect(_idsOf(edited.blocks), before, reason: 'after $count edits');
+      }
+    }
+
+    const String blocks =
+        'one\n\n> two\n>\n> - three\n\n- four\n- five\n\n```\nsix\n```\n\n'
+        '## seven';
+
+    // Mutation: in `_rebindChangedBlockBody`, give the blocks inside a table
+    // or a definition list ids from `allocateId`.
+    for (final (String kind, String open, String close)
+        in <(String, String, String)>[
+          ('a cell', '<table><tr><td>', '</td></tr></table>'),
+          (
+            'a header cell',
+            '<table><tr><th>',
+            '</th></tr><tr><td>\n\nz\n\n</td></tr></table>',
+          ),
+          (
+            'the second of two cells',
+            '<table><tr><td>\n\none\n\nz\n\n</td><td>',
+            '</td></tr></table>',
+          ),
+          (
+            'a caption',
+            '<table><caption>',
+            '</caption><tr><td>z</td></tr></table>',
+          ),
+          ('a definition', '<dl><dt>t</dt><dd>', '</dd></dl>'),
+        ]) {
+      for (final String mark in <String>['one', 'three', 'five', 'six']) {
+        test('typing at "$mark" in $kind', () {
+          expectTyped(
+            '$open\n\n$blocks\n\n$close\n\nlast',
+            mark,
+            // The engine's set alone keeps a caption in its table.
+            tagSet: kind == 'a caption'
+                ? MarkdownHtmlTagSet.engine
+                : MarkdownHtmlTagSet.github,
+          );
+        });
+      }
+    }
+
+    // Mutation: in `_pairNestedBlockLists`, pair the blocks of each list of
+    // the two tables by its place alone.
+    test('where a row is written before the others', () {
+      String row(String text) => '<tr><td>\n\n$text\n\n- $text\n\n</td></tr>';
+      final String source = '<table>\n${row('a')}\n${row('b')}\n</table>';
+      List<String> idsAt(MarkdownDocument document, String text) => <String>[
+        for (final String id in _textIds(document.blocks))
+          if (id.startsWith('$text ')) id,
+      ];
+      final MarkdownDocument before = _engine.parse(
+        source,
+        options: _options(),
+      );
+      final MarkdownDocument after = _expectEdits(source, <_Edit>[
+        _edit(8, 0, '${row('new')}\n'),
+      ], _options());
+      for (final String text in <String>['a', 'b']) {
+        expect(idsAt(before, text), hasLength(3));
+        expect(idsAt(after, text), idsAt(before, text));
+      }
     });
   });
 

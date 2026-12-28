@@ -57,10 +57,12 @@ final class ReconcileTelemetry {
 /// and takes its new content's [MarkdownBlockNode.contentIdentity] across
 /// top-level blocks, the children of [BlockQuoteNode], [AlertNode],
 /// [DetailsBlockNode], [AlignedBlockNode], [FigureBlockNode], [ListItemNode],
-/// and [FootnoteDefinitionNode], the items of a [ListNode], and footnote
-/// definitions in [FootnoteSectionNode] (a paired [DefinitionListNode] assigns
-/// fresh IDs to its definition-body blocks, and a paired [HtmlBlockNode]
-/// rewrites its pre-resolved child IDs by index). Lists pair on the items they
+/// and [FootnoteDefinitionNode], the blocks of all the definitions of a
+/// [DefinitionListNode] and of all the cells and captions of a [TableNode],
+/// the items of a [ListNode], and footnote definitions in
+/// [FootnoteSectionNode] (a paired [HtmlBlockNode] rewrites its pre-resolved
+/// child IDs by index, but for Markdown blocks it holds, which pair as a
+/// container's children). Lists pair on the items they
 /// share before any list or item pairs by position, so an unchanged item that
 /// moves to another list keeps its ids, and a list that shares no item with an
 /// unpaired list keeps the id of its positional counterpart. Other unmatched
@@ -427,8 +429,8 @@ void _pairPositionalGaps<T extends MarkdownBlockNode>({
 /// paired with by position, with [next]'s content and `contentIdentity`.
 ///
 /// A list is paired with [prev] by the list plan, which reconciles its
-/// items; a container whose children form one block list reconciles them through
-/// [_planChildBlocks]; every nested block left unmatched takes an id from
+/// items; a container reconciles its children, those of all its cells or
+/// definitions as one list, through [_planChildBlocks]; every nested block left unmatched takes an id from
 /// [allocateId].
 MarkdownBlockNode _pairChangedBlock(
   MarkdownBlockNode prev,
