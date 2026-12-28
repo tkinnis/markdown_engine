@@ -814,6 +814,12 @@ List<FootnoteDefinitionNode> footnotesOfSectionIn(
 /// layers keep sharing those nodes after the fold layer's ids were
 /// reconciled; [markdownLayer] itself when [runIndex] is empty (the layers
 /// are one list) or nothing changed.
+///
+/// Each layer pairs its blocks with the previous ones by itself, so the fold
+/// layer can give a block outside every run the id a block inside one holds
+/// in the Markdown layer. The nodes that would change an id are then left
+/// out, all of them, since each id one of them gives up another may take:
+/// each layer holds an id once.
 List<MarkdownBlockNode> writeBackFoldBlocks(
   List<MarkdownBlockNode> markdownLayer,
   HtmlRunIndex runIndex,
@@ -824,21 +830,83 @@ List<MarkdownBlockNode> writeBackFoldBlocks(
   }
   final Int32List origins = foldTopLevelOrigins(runIndex, foldBlocks.length);
   List<MarkdownBlockNode>? out;
+  List<int>? renamed;
   for (int k = 0; k < origins.length; k++) {
     final int m = origins[k];
     if (m < 0 || m >= markdownLayer.length) {
       continue;
     }
     final MarkdownBlockNode node = foldBlocks[k];
-    if (!identical(markdownLayer[m], node)) {
+    if (identical(markdownLayer[m], node)) {
+      continue;
+    }
+    if (holdSameBlockIds(markdownLayer[m], node)) {
       (out ??= List<MarkdownBlockNode>.of(markdownLayer))[m] = node;
+    } else {
+      (renamed ??= <int>[]).add(k);
     }
   }
-  if (out == null) {
-    return markdownLayer;
+  if (renamed != null) {
+    final Set<String> given = <String>{};
+    final Set<int> places = <int>{};
+    for (final int k in renamed) {
+      _addBlockIds(foldBlocks[k], given);
+      places.add(origins[k]);
+    }
+    bool free = true;
+    for (int m = 0; free && m < markdownLayer.length; m++) {
+      free = places.contains(m) || !_holdsAnyBlockId(markdownLayer[m], given);
+    }
+    if (free) {
+      out ??= List<MarkdownBlockNode>.of(markdownLayer);
+      for (final int k in renamed) {
+        out[origins[k]] = foldBlocks[k];
+      }
+    }
   }
-  return freezeFreshList(out);
+  return out == null ? markdownLayer : freezeFreshList(out);
 }
+
+/// Whether [a] and [b], one block in the two layers of a document, hold the
+/// same ids, their own and those of the blocks nested in them.
+bool holdSameBlockIds(MarkdownBlockNode a, MarkdownBlockNode b) {
+  if (identical(a, b)) {
+    return true;
+  }
+  if (a.blockId != b.blockId) {
+    return false;
+  }
+  if (!holdsChildBlockLists(a) && !holdsChildBlockLists(b)) {
+    return true;
+  }
+  final Iterator<MarkdownBlockNode> nested = childBlockListsOf(
+    b,
+  ).expand((List<MarkdownBlockNode> list) => list).iterator;
+  for (final List<MarkdownBlockNode> list in childBlockListsOf(a)) {
+    for (final MarkdownBlockNode child in list) {
+      if (!nested.moveNext() || !holdSameBlockIds(child, nested.current)) {
+        return false;
+      }
+    }
+  }
+  return !nested.moveNext();
+}
+
+void _addBlockIds(MarkdownBlockNode block, Set<String> ids) {
+  ids.add(block.blockId);
+  for (final List<MarkdownBlockNode> list in childBlockListsOf(block)) {
+    for (final MarkdownBlockNode child in list) {
+      _addBlockIds(child, ids);
+    }
+  }
+}
+
+bool _holdsAnyBlockId(MarkdownBlockNode block, Set<String> ids) =>
+    ids.contains(block.blockId) ||
+    childBlockListsOf(block).any(
+      (List<MarkdownBlockNode> list) =>
+          list.any((MarkdownBlockNode child) => _holdsAnyBlockId(child, ids)),
+    );
 
 final DebugCounterSlot<DebugStepCount> _foldWalkedBlocks =
     DebugCounterSlot<DebugStepCount>();

@@ -110,8 +110,26 @@ List<String> _writtenTags(List<MarkdownBlockNode> blocks) {
   return tags;
 }
 
+/// The ids more than one of [blocks] and the blocks inside them hold.
+Set<String> _sharedIds(List<MarkdownBlockNode> blocks) {
+  final Set<String> held = <String>{};
+  final Set<String> shared = <String>{};
+  void walk(MarkdownBlockNode block) {
+    if (!held.add(block.blockId)) {
+      shared.add(block.blockId);
+    }
+    for (final List<MarkdownBlockNode> list in childBlockListsOf(block)) {
+      list.forEach(walk);
+    }
+  }
+
+  blocks.forEach(walk);
+  return shared;
+}
+
 /// [source] with [edits] made in turn, each compared with a full parse of the
-/// text it gives. Answers the document the last edit gives.
+/// text it gives, but for the ids: those are each held by one block. Answers
+/// the document the last edit gives.
 MarkdownDocument _expectEdits(
   String source,
   List<_Edit> edits,
@@ -152,6 +170,12 @@ MarkdownDocument _expectEdits(
       _writtenTags(documentMarkdownLayer(document)),
       _writtenTags(documentMarkdownLayer(full)),
       reason: 'Markdown layer, $at',
+    );
+    expect(_sharedIds(document.blocks), isEmpty, reason: 'ids, $at');
+    expect(
+      _sharedIds(documentMarkdownLayer(document)),
+      isEmpty,
+      reason: 'ids of the Markdown layer, $at',
     );
   }
   return document;
@@ -416,18 +440,71 @@ void main() {
     }
   });
 
+  group('Each block has an id of its own', () {
+    // Mutation: in `writeBackFoldBlocks`, write the nodes that change an id
+    // whatever the blocks inside a run hold.
+    test('where the two layers pair two equal headings otherwise', () {
+      _expectEdits('<h2>\n\na\n\n# a\n# a', <_Edit>[
+        _edit(16, 0, '<p>'),
+        _edit(16, 0, '>'),
+      ], _options());
+    });
+
+    // Mutation: in `FallbackIdCarryOver.writeFoldView`, carry a node whose
+    // Markdown block holds another id.
+    test('and keeps it where its Markdown block holds another', () {
+      const String first = '<h2>\n\na\n\n# a\n# a<p>';
+      final List<_Edit> typed = <_Edit>[_edit(16, 0, '<p>')];
+      final String source = first.replaceFirst('<p>', '');
+      final MarkdownDocument before = _expectEdits(source, typed, _options());
+      final MarkdownDocument after = _expectEdits(source, <_Edit>[
+        ...typed,
+        _edit(first.length, 0, '\n\nx[^1]\n\n[^1]: n'),
+      ], _options());
+      expect(after.blocks[3].blockId, before.blocks[3].blockId);
+    });
+
+    // Mutation: in `_rebindBlockIdsWithAllocatorBody`, rebind an HTML block
+    // that gathers the blocks of a run as a leaf.
+    test('where an HTML block holds Markdown blocks', () {
+      _expectEdits('<li\n[]:\n\nb', <_Edit>[
+        _edit(5, 0, '>'),
+        _edit(6, 0, '\n\n'),
+      ], _options());
+    });
+
+    // Mutation: in `_pairChangedBlock`, pair an HTML block that gathers the
+    // blocks of a run as a leaf.
+    test('where an HTML block goes on to hold other Markdown blocks', () {
+      _expectEdits('<blockquote>[^1]\n\n[^1]:', <_Edit>[
+        _edit(12, 0, '\n\n'),
+      ], _options());
+    });
+
+    // Mutation: in `IncrementalMarkdownParser._fullReparseWithWindow`, parse
+    // with no `idPrefix`.
+    test('after a list written where a footnote was', () {
+      _expectEdits(
+        '<x>\n\n> a\n\n\n</p>\n\n><div align="center">\n\nz',
+        <_Edit>[
+          _edit(38, 0, 'x[^2]\n\n[^2]:'),
+          _edit(45, 3, '- a\n\n  b'),
+          _edit(55, 0, '\n'),
+          _edit(34, 4, '\n\n'),
+        ],
+        _options(),
+      );
+    });
+  });
+
   // Mutations: any of those the tests above name for an edit.
   //
-  // Left out, as an edit and a full parse of them can differ, or an assert
-  // fails, for causes of their own: raw `select`, `pre` and table tags,
-  // Markdown definition lists, text written after a document that ends in a
-  // container with an element left open (a paragraph ends each document here),
-  // text that leaves a heading's anchor as it is (smart punctuation is off, as
-  // it drops the dashes of `--` from the anchor), and edits after one that
-  // leaves the document fewer footnotes, as two blocks can then hold one id
-  // (that edit is the last of its round here). A heading whose anchor or line
-  // break an edit of another block changes can differ too, in about one round
-  // of ten thousand.
+  // Left out, as an edit and a full parse of them can differ for causes of
+  // their own: raw `select`, `pre` and table tags, Markdown definition lists,
+  // and text that leaves a heading's anchor as it is (smart punctuation is
+  // off, as it drops the dashes of `--` from the anchor). A heading whose
+  // anchor, line break or empty tag an edit of another block changes can
+  // differ too, in about one round of thirty thousand.
   test('Random edits in turn give what a full parse gives', () {
     final math.Random random = math.Random(11);
     final List<MarkdownOptions> options = <MarkdownOptions>[
@@ -435,7 +512,6 @@ void main() {
       _options(blockDepth: 1),
       _options(blockDepth: 2, inlineDepth: 1),
     ];
-    const String last = '\n\nz';
     for (int round = 0; round < 1500; round++) {
       final StringBuffer source = StringBuffer(_pick(random, _tags));
       for (int i = random.nextInt(5); i >= 0; i--) {
@@ -443,17 +519,16 @@ void main() {
           ..write(_pick(random, _separators))
           ..write(_unit(random));
       }
-      final String first = '$source$last';
+      // The edits stay before the last paragraph, or reach the end.
+      final String first = random.nextBool() ? '$source' : '$source\n\nz';
       final MarkdownOptions option = options[round % options.length];
-      int footnotesOf(String text) =>
-          _engine.parse(text, options: option).footnotes.length;
-      String text = first;
-      int footnotes = footnotesOf(text);
       int length = source.length;
       final List<_Edit> edits = <_Edit>[];
       for (int i = 0; i < 4; i++) {
-        // Half the edits write before the last block, as typing does.
-        final int at = random.nextBool() ? length : random.nextInt(length);
+        // Half the edits write after the rest, as typing does.
+        final int at = length == 0 || random.nextBool()
+            ? length
+            : random.nextInt(length);
         final int removed = random.nextBool()
             ? 0
             : math.min(length - at, random.nextInt(8));
@@ -465,12 +540,6 @@ void main() {
         };
         edits.add(_edit(at, removed, insert));
         length += insert.length - removed;
-        text = text.replaceRange(at, at + removed, insert);
-        final int before = footnotes;
-        footnotes = footnotesOf(text);
-        if (length == 0 || footnotes < before) {
-          break;
-        }
       }
       _expectEdits(first, edits, option, reason: 'round $round');
     }

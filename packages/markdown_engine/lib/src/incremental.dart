@@ -965,9 +965,15 @@ final class IncrementalMarkdownParser {
     required _EditWindow win,
   }) {
     final String newNorm = win.newNorm!;
+    // A block of the Markdown layer inside a run keeps the id it is parsed
+    // with, beside blocks that keep a previous document's, so the parse names
+    // its blocks in a generation no previous block has. Without resolveHtml
+    // the reconcile names every block that keeps no previous id.
+    final int parseGen = maxIdGenerationInDoc(prevDoc) + 1;
     final Phase1Result phase1 = parseBlocks(
       newNorm,
       effective,
+      idPrefix: effective.resolveHtml ? 'inc$parseGen-' : '',
       alreadyNormalized: true,
       githubControlSite: effective.resolveHtml
           ? githubControlSiteAfterEdit(
@@ -1032,7 +1038,7 @@ final class IncrementalMarkdownParser {
       linkDefinitions: phase1.linkDefinitions,
       abbreviations: phase1.abbreviations,
       normalizedSource: phase1.normalizedSource,
-      idGeneration: reconciled.nextIdGen,
+      idGeneration: phase2.runIndex.isEmpty ? reconciled.nextIdGen : parseGen,
       githubControlSite: phase1.githubControlSite,
       resumableBoundaries: phase1.resumableBoundaries,
       budgetHit: phase1.budgetExceeded || phase2.budgetTruncated,

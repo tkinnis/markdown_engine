@@ -4646,6 +4646,38 @@ bool _sameRunParts(HtmlBlockNode a, HtmlBlockNode b) {
 bool _gathersRunBlocks(HtmlBlockNode block) =>
     block._fragmentSource?.gathersRunBlocks ?? false;
 
+/// Package-internal: the blocks of a run of the document stream [block]
+/// gathers, or `null` when it gathers none. They hold Markdown blocks, whose
+/// ids are not made from [block]'s, so a reconcile gives them their ids as
+/// it does a container's children.
+List<MarkdownBlockNode>? gatheredRunBlocksOf(MarkdownBlockNode block) =>
+    block is HtmlBlockNode && _gathersRunBlocks(block)
+    ? block.resolvedBlocks
+    : null;
+
+/// Package-internal: [block], which gathers blocks of a run
+/// ([gatheredRunBlocksOf]), under [blockId] with [blocks] in place of those,
+/// one for one.
+HtmlBlockNode rebindGatheredRunBlocks(
+  HtmlBlockNode block, {
+  required String blockId,
+  required List<MarkdownBlockNode> blocks,
+  required Object? contentIdentity,
+}) {
+  assert(_gathersRunBlocks(block));
+  return rebindFrozenHtmlBlock(
+    block,
+    blockId: blockId,
+    childOffsetDelta: 0,
+    childLineDelta: 0,
+    preResolved: withResolvedHtmlFragmentBlocks(
+      block._resolveFragment(),
+      _toUniformFrozenList(blocks, emptyFrozenBlockList),
+    ),
+    contentIdentity: contentIdentity,
+  );
+}
+
 /// The has-`<summary>`-element bit of [DetailsBlockNode._summaryFlags].
 const int _detailsHasSummaryBit = 1;
 
@@ -13224,13 +13256,23 @@ MarkdownBlockNode _rebindMatchedBlockBody(
             prev.span == next.span) {
           return next;
         }
+        final Object identity = slugsMatch
+            ? _handedIdentity(prev, next)
+            : next.contentIdentity;
+        final List<MarkdownBlockNode>? gathered = gatheredRunBlocksOf(next);
+        if (gathered != null) {
+          return rebindGatheredRunBlocks(
+            next,
+            blockId: prev.blockId,
+            blocks: _rebindMatchedBlockList(prev.resolvedBlocks, gathered),
+            contentIdentity: identity,
+          );
+        }
         return rebindFrozenHtmlBlock(
           next,
           blockId: prev.blockId,
           preResolved: nextSource.withBlockIds(next.blockId, prev.blockId),
-          contentIdentity: slugsMatch
-              ? _handedIdentity(prev, next)
-              : next.contentIdentity,
+          contentIdentity: identity,
         );
       }
       if (!hasAttachment && sameConfig && sameMap && prev.span == next.span) {
@@ -13779,9 +13821,26 @@ MarkdownBlockNode _rebindBlockIdsWithAllocatorBody(
     case ParagraphNode():
     case CodeBlockNode():
     case ThematicBreakNode():
-    case HtmlBlockNode():
     case MathBlockNode():
       return _rebindLeafBlockId(node, assignedId)!;
+    case HtmlBlockNode():
+      final List<MarkdownBlockNode>? gathered = gatheredRunBlocksOf(node);
+      if (gathered == null) {
+        return _rebindLeafBlockId(node, assignedId)!;
+      }
+      final List<MarkdownBlockNode> rebound = _rebindBlockListIds(
+        gathered,
+        allocateId,
+      );
+      if (assignedId == node.blockId && identical(rebound, gathered)) {
+        return node;
+      }
+      return rebindGatheredRunBlocks(
+        node,
+        blockId: assignedId,
+        blocks: rebound,
+        contentIdentity: node.contentIdentity,
+      );
     case TableNode():
       if (!tableHoldsBlocks(node)) {
         return _rebindLeafBlockId(node, assignedId)!;

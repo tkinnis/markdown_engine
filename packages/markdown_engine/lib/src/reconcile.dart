@@ -436,6 +436,24 @@ MarkdownBlockNode _pairChangedBlock(
   ReconcileTelemetry? telemetry, {
   Map<List<MarkdownBlockNode>, SharedChildEnds>? sharedEnds,
 }) {
+  final List<MarkdownBlockNode>? gathered = gatheredRunBlocksOf(next);
+  if (gathered != null) {
+    return carryRunAttachment(
+      next,
+      rebindGatheredRunBlocks(
+        next as HtmlBlockNode,
+        blockId: prev.blockId,
+        blocks: _reconcileChildBlocks(
+          gatheredRunBlocksOf(prev) ?? const <MarkdownBlockNode>[],
+          gathered,
+          allocateId,
+          telemetry,
+          sharedEnds,
+        ),
+        contentIdentity: next.contentIdentity,
+      ),
+    );
+  }
   final MarkdownBlockNode? leaf = rebindLeafBlockId(next, prev.blockId);
   if (leaf != null) {
     return leaf;
@@ -808,7 +826,7 @@ final class _IdReservationState {
   }
   final int prevLen = prevEnd - prevStart;
   final int nextLen = nextBlocks.length;
-  if (prevLen <= 0 || nextLen == 0) {
+  if (nextLen == 0) {
     return (blocks: nextBlocks, nextIdGen: initialMaxGen);
   }
 

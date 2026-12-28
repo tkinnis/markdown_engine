@@ -148,8 +148,10 @@ final class FallbackIdCarryOver {
   /// Writes the fold-view fields after the resolution folded
   /// [nextMarkdownLayer] through [nextRunIndex]: a fold node outside every
   /// run of both documents takes its Markdown block's carried and used
-  /// bits, and a fold node inside a run is uncarried, its id coming from the
-  /// window reconcile by content hash. With no run in either document every
+  /// bits, and a fold node inside a run, or one whose Markdown block held
+  /// other ids than its fold node in the previous document
+  /// ([writeBackFoldBlocks]), is uncarried, its id coming from the window
+  /// reconcile by content hash. With no run in either document every
   /// fold-view field stays the Markdown-view field itself.
   void writeFoldView({
     required List<MarkdownBlockNode> nextMarkdownLayer,
@@ -197,7 +199,9 @@ final class FallbackIdCarryOver {
           ? findPrevBlockStartingAt(span.startOffset)
           : findPrevBlockStartingAt(span.startOffset - offsetDelta);
       final int p = q < 0 ? -1 : prevFoldOf[q];
-      if (p < 0 || p >= used.length) {
+      if (p < 0 ||
+          p >= used.length ||
+          !holdSameBlockIds(prevBlocks[q], prevFoldBlocks[p])) {
         continue;
       }
       carried[k] = 1;
