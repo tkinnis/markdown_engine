@@ -663,6 +663,36 @@ void main() {
         expect(idsAt(after, text), idsAt(before, text));
       }
     });
+
+    // Mutation: in `reconcileFallbackWindow`, pass over a definition whose
+    // label is carried whatever the fold made of it.
+    for (final (String open, String close) in <(String, String)>[
+      ('<details><summary>s</summary>', '</details>'),
+      ('<div>', '</div>'),
+    ]) {
+      final String source =
+          'Text[^1] and[^2].\n\n[^1]: note\n\n    $open\n\n    body\n\n'
+          '    $close\n\n[^2]: other\n\n    more\n\n[u]: /link\n';
+      for (final String mark in <String>[' and', 'other', 'link', 'body']) {
+        test('typing at "$mark" with $open in a footnote', () {
+          expectTyped(source, mark);
+        });
+      }
+    }
+
+    // Mutation: in `reconcileFallbackWindow`, pair a carried definition whose
+    // content differs on content evidence alone.
+    test('in a footnote an element left open before it reaches', () {
+      const String source =
+          'Text[^1].\n\nq <b>r</b>\n\n[^1]: <div>\n\n    body\n\n    </div>\n';
+      final MarkdownDocument edited = _expectEdits(source, <_Edit>[
+        _edit(source.indexOf('</b>'), 4, ''),
+      ], _options());
+      expect(
+        _idsOf(edited.blocks),
+        _idsOf(_engine.parse(source, options: _options()).blocks),
+      );
+    });
   });
 
   // Mutations: any of those the tests above name for an edit.

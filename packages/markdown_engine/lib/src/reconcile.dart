@@ -8,7 +8,7 @@ import 'debug_counters.dart';
 import 'document.dart';
 import 'html_block_parser.dart'
     show ResolvedHtmlFragment, withResolvedHtmlFragmentBlocks;
-import 'html_fold.dart' show addBlockIds;
+import 'html_fold.dart' show addBlockIds, holdSameBlockIds;
 import 'inline_parser.dart' show FallbackIdCarryOver;
 import 'options.dart';
 
@@ -1278,8 +1278,28 @@ reconcileFallbackWindow({
   final bool sectionInWindow =
       nextFn != null &&
       (nextFn.containers.isNotEmpty || sectionHolder != nextBlocks.length - 1);
-  if (carry.foldUncarriedTopCount == 0 &&
+  // The previous definition of each label. A run gives the definitions it
+  // rebuilds nodes of its own, named by the parse that folded them, so one
+  // the Markdown layer carried still pairs where its fold names it otherwise.
+  final Map<String, FootnoteDefinitionNode> prevDefs =
+      carry.uncarriedFootnoteCount > 0 || carry.hasFoldView
+      ? <String, FootnoteDefinitionNode>{
+          for (final FootnoteDefinitionNode d in previous.footnotes) d.label: d,
+        }
+      : const <String, FootnoteDefinitionNode>{};
+  bool keepsItsIds(FootnoteDefinitionNode def) {
+    if (!carry.isFootnoteLabelCarried(def.label)) {
+      return false;
+    }
+    final FootnoteDefinitionNode? prev = prevDefs[def.label];
+    return !carry.hasFoldView || prev == null || holdSameBlockIds(prev, def);
+  }
+
+  final bool definitionsKeepIds =
       carry.uncarriedFootnoteCount == 0 &&
+      (!carry.hasFoldView || nextFootnotes.every(keepsItsIds));
+  if (carry.foldUncarriedTopCount == 0 &&
+      definitionsKeepIds &&
       (nextFn == null || carry.carriedFootnoteSectionId)) {
     assert(
       debugVerifyAttachmentsCarried(nextBlocks, nextBlocks),
@@ -1479,21 +1499,13 @@ reconcileFallbackWindow({
     footnoteStart = citedCount;
   }
 
-  if (carry.uncarriedFootnoteCount > 0 &&
-      footnoteStart < nextFootnotes.length) {
-    final Map<String, FootnoteDefinitionNode> unusedPrevByLabel =
-        <String, FootnoteDefinitionNode>{
-          for (final FootnoteDefinitionNode d in previous.footnotes)
-            if (!carry.isFootnoteLabelCarried(d.label)) d.label: d,
-        };
+  if (!definitionsKeepIds) {
     for (int i = footnoteStart; i < nextFootnotes.length; i++) {
       final FootnoteDefinitionNode nextDef = nextFootnotes[i];
-      if (carry.isFootnoteLabelCarried(nextDef.label)) {
+      if (keepsItsIds(nextDef)) {
         continue;
       }
-      final FootnoteDefinitionNode? prevDef = unusedPrevByLabel.remove(
-        nextDef.label,
-      );
+      final FootnoteDefinitionNode? prevDef = prevDefs.remove(nextDef.label);
       final FootnoteDefinitionNode resolved;
       if (prevDef != null) {
         if (blockContentEqualsNoHash(prevDef, nextDef)) {
@@ -1502,6 +1514,11 @@ reconcileFallbackWindow({
             nextDef,
           );
           resolved = rebound as FootnoteDefinitionNode;
+        } else if (carry.isFootnoteLabelCarried(nextDef.label)) {
+          // The same definition, drawn otherwise by the run around it.
+          resolved =
+              _pairChangedBlock(prevDef, nextDef, allocateFreshId, null)
+                  as FootnoteDefinitionNode;
         } else {
           final _PendingFootnoteDefReconcile? partial =
               _tryBuildPartialFootnoteDefPlan(prevDef, nextDef, null);
