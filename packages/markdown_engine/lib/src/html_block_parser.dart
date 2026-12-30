@@ -722,10 +722,17 @@ _HtmlLiteralSpans? _htmlLiteralSpans(
     return null;
   }
   if (resolveHtml) {
+    final TextSourceMap map = TextSourceMap(baseSpan.startOffset, literalMap);
+    // The line end the literal ends with stands for no source when it maps
+    // to the unit after the block's span.
+    final int end = baseSpan.endOffset;
+    final bool addsLineEnd =
+        rawHtml.endsWith('\n') && map.sourceEndOf(rawHtml.length) == end + 1;
     return _HtmlLiteralSpans(
-      TextSourceMap(baseSpan.startOffset, literalMap),
+      map,
       0,
       baseSpan.startLine,
+      addedLineEnd: addsLineEnd ? end : null,
     );
   }
   // The trimmed literal starts [leadOffset] units into [rawHtml] and
@@ -804,15 +811,15 @@ bool _holdsAmpersand(String source, int start, int end) {
   return false;
 }
 
-/// The normalized source a fold reads at the offsets its blocks' spans
-/// index, ending with a line feed as the blocks' spans count one after a
-/// last line that has none: the text from an offset on, its window, which
-/// a fold that feeds the blocks from that offset on reads alone; a read
-/// before the window takes the whole source once, from the maker it was
-/// given.
+/// The normalized source a fold reads at the offsets the nodes of its trees
+/// index, ending with a line feed as an HTML block's literal does after a
+/// last line that has none ([addedLineEnd]): the text from an offset on, its
+/// window, which a fold that feeds the blocks from that offset on reads
+/// alone; a read before the window takes the whole source once, from the
+/// maker it was given.
 final class FoldSource {
   /// The whole of [text].
-  FoldSource(String text) : this._(_endingWithLineFeed(text), 0, 1, null);
+  FoldSource(String text) : this._(text, 0, 1, null);
 
   /// The source from [offset] on, [text], whose first line is [line] (from
   /// 1); [whole] gives the whole source when a read needs what comes
@@ -822,9 +829,11 @@ final class FoldSource {
     required int offset,
     required int line,
     required String Function() whole,
-  }) : this._(_endingWithLineFeed(text), offset, line, whole);
+  }) : this._(text, offset, line, whole);
 
-  FoldSource._(this._text, this._offset, this._line, this._whole) {
+  FoldSource._(String text, this._offset, this._line, this._whole)
+    : _text = _endingWithLineFeed(text),
+      addedLineEnd = text.endsWith('\n') ? null : _offset + text.length {
     assert(() {
       _foldSourceUnits.current?.count += _text.length;
       return true;
@@ -856,8 +865,12 @@ final class FoldSource {
   /// The code units counted since [_text] was last made.
   int _counted = 0;
 
-  /// The offset just past the source.
+  /// The offset just past the source and the line feed added to it.
   int get end => _offset + _text.length;
+
+  /// The end of the source when it has no line feed of its own there: the
+  /// one added to it stands for no source, and [end] is one past the text.
+  final int? addedLineEnd;
 
   /// Makes the window the whole source, for a read before it.
   void _widen(int offset) {
@@ -3486,7 +3499,12 @@ final class _ParsedRowGroup {
 /// The one mapping from ranges of an HTML block's trimmed literal to source
 /// spans.
 final class _HtmlLiteralSpans {
-  _HtmlLiteralSpans(this.map, this.leadOffset, this.startLine);
+  _HtmlLiteralSpans(
+    this.map,
+    this.leadOffset,
+    this.startLine, {
+    this.addedLineEnd,
+  });
 
   /// The block literal's map to the source, based at the block's span start.
   final TextSourceMap map;
@@ -3498,6 +3516,10 @@ final class _HtmlLiteralSpans {
   /// The source line of the trimmed literal's first line. The literal's
   /// lines are consecutive source lines, so a line delta adds to it.
   final int startLine;
+
+  /// The end of the block's source when the literal's last line end stands
+  /// for none of it: [map] gives that line end the unit after the source.
+  final int? addedLineEnd;
 
   /// The source span of the trimmed literal's range [start] to [end]
   /// (exclusive) on the line deltas [startDelta] to [endDelta]: its start
@@ -3511,15 +3533,25 @@ final class _HtmlLiteralSpans {
   /// [lastLine].
   SourceSpan spanOnLines(int start, int end, int firstLine, int lastLine) {
     final int s = leadOffset + start;
-    final int startOffset = map.sourceStartOf(s);
+    final int startOffset = _inSource(map.sourceStartOf(s), addedLineEnd);
     return createUncheckedSpan(
       startOffset: startOffset,
-      endOffset: end > start ? map.sourceEndOf(leadOffset + end) : startOffset,
+      endOffset: end > start
+          ? _inSource(map.sourceEndOf(leadOffset + end), addedLineEnd)
+          : startOffset,
       startLine: firstLine,
       endLine: lastLine,
     );
   }
 }
+
+/// The source offset a span takes for [offset], a tree's or a literal's: the
+/// source's end for the end of the line feed that was added there
+/// ([FoldSource.addedLineEnd], [_HtmlLiteralSpans.addedLineEnd]), and
+/// [offset] itself for any other or where none was added.
+@pragma('vm:prefer-inline')
+int _inSource(int offset, int? addedLineEnd) =>
+    addedLineEnd != null && offset > addedLineEnd ? addedLineEnd : offset;
 
 /// The converter of an [HtmlTree] to the blocks and inlines of the AST.
 ///
@@ -3691,6 +3723,15 @@ final class _HtmlAstBuilder {
   /// types), the run's tree, and the maker of ids for the nodes it adds at
   /// a Markdown container's level.
   FoldSource? _foldSource;
+
+  /// The spans of the blocks converted from content that goes on over the
+  /// line feed added after the source: the literal of a block that gathers
+  /// one of them ends with that line feed, as an HTML block's does.
+  Set<SourceSpan>? _spansOverAddedLineEnd;
+
+  /// The end of the source the tree was read from when the line feed after
+  /// it was added to the source or the literal; null when none was.
+  int? get _addedLineEnd => _foldSource?.addedLineEnd ?? spans?.addedLineEnd;
   List<HtmlBlockNode> _foldHtmlBlocks = const <HtmlBlockNode>[];
   HtmlTree? _foldTree;
   String Function()? _foldNextId;
@@ -4300,12 +4341,17 @@ final class _HtmlAstBuilder {
       }
       final int first = sLine.clamp(openSpan.startLine, openSpan.endLine);
       final int last = eLine.clamp(first, openSpan.endLine);
-      return createUncheckedSpan(
-        startOffset: start,
-        endOffset: eOff,
+      final int? addedLineEnd = _addedLineEnd;
+      final SourceSpan span = createUncheckedSpan(
+        startOffset: _inSource(start, addedLineEnd),
+        endOffset: _inSource(eOff, addedLineEnd),
         startLine: first,
         endLine: last,
       );
+      if (holder == null && addedLineEnd != null && eOff > addedLineEnd) {
+        (_spansOverAddedLineEnd ??= Set<SourceSpan>.identity()).add(span);
+      }
+      return span;
     }
     final _HtmlLiteralSpans? spans = this.spans;
     if (spans == null) {
@@ -5633,6 +5679,7 @@ final class _HtmlAstBuilder {
         controlFree: controlFree,
         noSrcImgStarts: null,
         out: mapped,
+        addedLineEnd: _addedLineEnd,
       );
       final List<MarkdownInlineNode> coalesced = _coalesceOpenBlockTextNodes(
         mapped,
@@ -7208,11 +7255,13 @@ final class _HtmlAstBuilder {
     int end = -1;
     int startLine = 0;
     int endLine = 0;
+    bool overAddedLineEnd = false;
     for (final MarkdownBlockNode block in blocks) {
       final SourceSpan span = block.span;
       if (span == SourceSpan.zero) {
         continue;
       }
+      overAddedLineEnd |= _spansOverAddedLineEnd?.contains(span) ?? false;
       if (start < 0 || span.startOffset < start) {
         start = span.startOffset;
         startLine = span.startLine;
@@ -7251,7 +7300,12 @@ final class _HtmlAstBuilder {
     final List<MarkdownBlockNode> frozen = _freezeBlocks(blocks);
     final HtmlBlockNode node = createFrozenHtmlBlockNode(
       blockId: blockId,
-      literal: start < 0 ? '' : _foldSource!.substring(start, end),
+      literal: start < 0
+          ? ''
+          : _foldSource!.substring(
+              start,
+              overAddedLineEnd ? _foldSource!.end : end,
+            ),
       blockType: blockType,
       span: span,
       literalMap: null,
@@ -7684,6 +7738,7 @@ final class _HtmlAstBuilder {
   /// [block]'s start to [end].
   SourceSpan _foldSpanTo(MarkdownBlockNode block, int end) {
     final SourceSpan own = block.span;
+    end = _inSource(end, _addedLineEnd);
     if (end == own.endOffset) {
       return own;
     }
@@ -8151,6 +8206,7 @@ final class _HtmlAstBuilder {
       controlFree: controlFree,
       noSrcImgStarts: null,
       out: mapped,
+      addedLineEnd: _addedLineEnd,
     );
     final List<MarkdownInlineNode> inlines = _coalesceOpenBlockTextNodes(
       mapped,
@@ -8197,6 +8253,7 @@ final class _HtmlAstBuilder {
       controlFree: controlFree,
       noSrcImgStarts: null,
       out: mapped,
+      addedLineEnd: _addedLineEnd,
     );
     final List<MarkdownInlineNode> inlines = _applyActiveWrappers(
       _coalesceOpenBlockTextNodes(mapped),
@@ -13157,9 +13214,14 @@ final class _HtmlAstBuilder {
       }
       return span;
     }
-    if (span.endOffset - span.startOffset == raw.length) {
+    // The span of a text that ends with an added line feed leaves it out.
+    final int rawEnd = span.startOffset + raw.length;
+    final int? addedLineEnd = _addedLineEnd;
+    final bool addsLineEnd =
+        span.endOffset == addedLineEnd && raw.endsWith('\n');
+    if (rawEnd == span.endOffset + (addsLineEnd ? 1 : 0)) {
       final int newStart = span.startOffset + startAdvance;
-      final int newEnd = span.endOffset - endRetract;
+      final int newEnd = _inSource(rawEnd - endRetract, addedLineEnd);
       if (newStart < newEnd) {
         return createUncheckedSpan(
           startOffset: newStart,
@@ -28143,6 +28205,7 @@ void _mapOpenBlockNodes(
   required bool controlFree,
   required Set<int>? noSrcImgStarts,
   required List<MarkdownInlineNode> out,
+  int? addedLineEnd,
   void Function([int count])? onStep,
 }) {
   final bool engineTagSet = options.htmlTagSet == MarkdownHtmlTagSet.engine;
@@ -28150,8 +28213,8 @@ void _mapOpenBlockNodes(
   final MarkdownUrlPolicy imagePolicy = options.effectiveImageUrlPolicy;
 
   SourceSpan spanOf(int start, int end) => SourceSpan(
-    startOffset: start,
-    endOffset: end < start ? start : end,
+    startOffset: _inSource(start, addedLineEnd),
+    endOffset: _inSource(end < start ? start : end, addedLineEnd),
     startLine: blockSpan.startLine,
     endLine: blockSpan.endLine,
   );

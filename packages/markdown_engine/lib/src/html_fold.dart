@@ -1682,7 +1682,8 @@ final class _HtmlFoldWalk {
   /// offset ([_sourceFrom]), so that a fold that goes on past blocks it
   /// does not walk reads none of their text; the whole source otherwise.
   /// The block parser reads a last line with no line feed as if it had
-  /// one, and the blocks' spans count it, so the source ends with one.
+  /// one, and an HTML block's literal holds it, so the source ends with one
+  /// ([FoldSource.addedLineEnd]).
   late final FoldSource source = () {
     final String Function(int offset)? from = _sourceFrom;
     if (from != null && _firstWalked < layer.length) {

@@ -13,6 +13,7 @@ Lockstep patch release aligned with `markdown_engine_flutter` 0.3.1. The public 
 - **Text Typed After a Quote That Leaves an HTML Element Open**: Under `resolveHtml`, a block added by an edit after a quote or an alert at the document's end, such as `> a <b>bold`, stands in the element the quote leaves open, as in a full parse. The edit left it outside ([#11](https://github.com/tkinnis/markdown_engine/issues/11)).
 - **One Block Id for Each Block After an Edit**: Under `resolveHtml`, an edit inside HTML, or of a document with footnotes, no longer gives two blocks of a document the same `blockId`. A debug build could stop on an assertion at the next edit ([#12](https://github.com/tkinnis/markdown_engine/issues/12)).
 - **Block Ids in Definition Lists and Table Cells**: An edit in a definition list, or in a table whose cells hold blocks, keeps the `blockId` of the blocks inside it, as in a quote or a list. Every block of the definitions took a new id at each edit.
+- **Spans at the End of a Document With No Final Line End**: Under `resolveHtml`, a block that holds an HTML element left open at the end of the text ends at the end of the text, as `0..4` for `<p>a`. Its `SourceSpan.endOffset`, and that of blocks inside it or of a definition list round it, was one past the text, so cutting the source by it threw a `RangeError`. The HTML output is unchanged ([#17](https://github.com/tkinnis/markdown_engine/issues/17)).
 
 ## 0.3.0
 
