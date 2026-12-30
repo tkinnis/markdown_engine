@@ -3521,6 +3521,10 @@ final class _HtmlLiteralSpans {
   /// for none of it: [map] gives that line end the unit after the source.
   final int? addedLineEnd;
 
+  /// The spans cut at [addedLineEnd]: those of ranges that go on over the
+  /// line end that stands for no source. Null when none was.
+  Set<SourceSpan>? spansOverAddedLineEnd;
+
   /// The source span of the trimmed literal's range [start] to [end]
   /// (exclusive) on the line deltas [startDelta] to [endDelta]: its start
   /// is the source of its first unit, its end the end of its last unit's
@@ -3533,15 +3537,21 @@ final class _HtmlLiteralSpans {
   /// [lastLine].
   SourceSpan spanOnLines(int start, int end, int firstLine, int lastLine) {
     final int s = leadOffset + start;
+    final int? addedLineEnd = this.addedLineEnd;
     final int startOffset = _inSource(map.sourceStartOf(s), addedLineEnd);
-    return createUncheckedSpan(
+    final int mappedEnd = end > start
+        ? map.sourceEndOf(leadOffset + end)
+        : startOffset;
+    final SourceSpan span = createUncheckedSpan(
       startOffset: startOffset,
-      endOffset: end > start
-          ? _inSource(map.sourceEndOf(leadOffset + end), addedLineEnd)
-          : startOffset,
+      endOffset: _inSource(mappedEnd, addedLineEnd),
       startLine: firstLine,
       endLine: lastLine,
     );
+    if (addedLineEnd != null && mappedEnd > addedLineEnd) {
+      (spansOverAddedLineEnd ??= Set<SourceSpan>.identity()).add(span);
+    }
+    return span;
   }
 }
 
@@ -3724,10 +3734,17 @@ final class _HtmlAstBuilder {
   /// a Markdown container's level.
   FoldSource? _foldSource;
 
-  /// The spans of the blocks converted from content that goes on over the
-  /// line feed added after the source: the literal of a block that gathers
-  /// one of them ends with that line feed, as an HTML block's does.
+  /// In a fold conversion, the spans cut at the end of the source because
+  /// their content goes on over the line feed added after it: the literal of
+  /// a block that gathers a block with one of them ends with that line feed,
+  /// as an HTML block's does.
   Set<SourceSpan>? _spansOverAddedLineEnd;
+
+  /// Whether [span], made for a node of the tree, was cut at the end of the
+  /// source: its content is one line end longer than it.
+  bool _isOverAddedLineEnd(SourceSpan span) =>
+      (_spansOverAddedLineEnd?.contains(span) ?? false) ||
+      (spans?.spansOverAddedLineEnd?.contains(span) ?? false);
 
   /// The end of the source the tree was read from when the line feed after
   /// it was added to the source or the literal; null when none was.
@@ -4348,7 +4365,7 @@ final class _HtmlAstBuilder {
         startLine: first,
         endLine: last,
       );
-      if (holder == null && addedLineEnd != null && eOff > addedLineEnd) {
+      if (addedLineEnd != null && eOff > addedLineEnd) {
         (_spansOverAddedLineEnd ??= Set<SourceSpan>.identity()).add(span);
       }
       return span;
@@ -7261,7 +7278,7 @@ final class _HtmlAstBuilder {
       if (span == SourceSpan.zero) {
         continue;
       }
-      overAddedLineEnd |= _spansOverAddedLineEnd?.contains(span) ?? false;
+      overAddedLineEnd |= _isOverAddedLineEnd(span);
       if (start < 0 || span.startOffset < start) {
         start = span.startOffset;
         startLine = span.startLine;
@@ -13214,14 +13231,13 @@ final class _HtmlAstBuilder {
       }
       return span;
     }
-    // The span of a text that ends with an added line feed leaves it out.
+    // The span of a text over an added line end leaves that line end out.
+    // The text alone does not tell: its last line end can also stand for a
+    // space a container took off the source's end.
     final int rawEnd = span.startOffset + raw.length;
-    final int? addedLineEnd = _addedLineEnd;
-    final bool addsLineEnd =
-        span.endOffset == addedLineEnd && raw.endsWith('\n');
-    if (rawEnd == span.endOffset + (addsLineEnd ? 1 : 0)) {
+    if (rawEnd == span.endOffset + (_isOverAddedLineEnd(span) ? 1 : 0)) {
       final int newStart = span.startOffset + startAdvance;
-      final int newEnd = _inSource(rawEnd - endRetract, addedLineEnd);
+      final int newEnd = _inSource(rawEnd - endRetract, _addedLineEnd);
       if (newStart < newEnd) {
         return createUncheckedSpan(
           startOffset: newStart,

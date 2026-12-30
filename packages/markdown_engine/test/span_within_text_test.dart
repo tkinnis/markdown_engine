@@ -451,26 +451,64 @@ void main() {
   });
 
   test('a text that ends the document in an element left open keeps the span '
-      'of what it draws, without the spaces after it (mutation: in '
-      '`_trimmedTextSpan`, compare the span with the text alone)', () {
-    for (final (String source, int start, int end) in <(String, int, int)>[
-      ('<p>a  ', 3, 4),
-      ('<div>  a b  ', 7, 10),
-      ('- x <b>a  ', 7, 8),
-    ]) {
+      'of what it draws, without the spaces after it, with a line end after it '
+      'or none (mutations: in `_trimmedTextSpan`, compare the span with the '
+      'text alone; take every text with a line end at the end of the source '
+      'for one over an added line end)', () {
+    final MarkdownOptions github = _presets['github']!;
+    final MarkdownOptions definitions = _presets['github, definitionLists']!;
+    for (final (
+          String source,
+          MarkdownOptions options,
+          String kind,
+          int start,
+          int end,
+        )
+        in <(String, MarkdownOptions, String, int, int)>[
+          ('<p>a  ', github, 'TextNode', 3, 4),
+          ('<div>  a b  ', github, 'TextNode', 7, 10),
+          ('- x <b>a  ', github, 'TextNode', 7, 8),
+          // The body of a definition loses its last space, so the line end
+          // the text ends with stands for that space.
+          ('</div>\n\nterm\n: <p>b ', definitions, 'TextNode', 18, 19),
+          ('</div>\n\nmore\n\nterm\n: <h2>b ', definitions, 'TextNode', 25, 26),
+          ('<b>term\n: <p>- ', definitions, 'StrongNode', 13, 14),
+          ('<b>term\n: <p>  > ', definitions, 'StrongNode', 15, 16),
+        ]) {
       for (final String after in <String>['', '\n']) {
-        final List<_Placed> texts = _placedNodes(
-          const MarkdownEngine().parse(
-            '$source$after',
-            options: const MarkdownOptions.github(),
-          ),
-        ).where((_Placed node) => node.kind == 'TextNode').toList();
+        final SourceSpan span = _placedNodes(
+          const MarkdownEngine().parse('$source$after', options: options),
+        ).lastWhere((_Placed node) => node.kind == kind).span;
         expect(
-          (texts.last.span.startOffset, texts.last.span.endOffset),
+          (span.startOffset, span.endOffset),
           (start, end),
           reason: _shown('$source$after'),
         );
       }
+    }
+  });
+
+  test('a text that ends the document one unit shorter than its source, as a '
+      'line of it starts with one its block leaves out, keeps its last letter '
+      '(mutation: in `_trimmedTextSpan`, trim also a text over an added line '
+      'end that is as long as its span)', () {
+    for (final (String source, int start) in <(String, int)>[
+      ('</div>\n\n> <p>a\n>b', 13),
+      ('</div>\n\n> <h2>a\n>b', 14),
+      ('<b>term\n: <p>a\n b', 13),
+      ('<b>term\n: <p>a \n b', 13),
+    ]) {
+      final SourceSpan span = _placedNodes(
+        const MarkdownEngine().parse(
+          source,
+          options: _presets['github, definitionLists'],
+        ),
+      ).lastWhere((_Placed node) => node.kind == 'TextNode').span;
+      expect(
+        (span.startOffset, span.endOffset),
+        (start, source.length),
+        reason: _shown(source),
+      );
     }
   });
 
