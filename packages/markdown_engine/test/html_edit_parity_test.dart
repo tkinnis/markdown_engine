@@ -1073,10 +1073,13 @@ void main() {
       options: _options(),
     );
     final DefinitionListNode list = document.blocks.first as DefinitionListNode;
-    expect(
-      list.groups.single.definitions.single.last.span.endOffset,
-      lessThanOrEqualTo(list.groups.single.span.endOffset),
-    );
+    for (final MarkdownBlockNode block
+        in list.groups.single.definitions.single) {
+      expect(
+        block.span.endOffset,
+        lessThanOrEqualTo(list.groups.single.span.endOffset),
+      );
+    }
   });
 
   group('A heading inline content takes in is numbered among the others', () {
