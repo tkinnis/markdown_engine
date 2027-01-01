@@ -1565,12 +1565,18 @@ void main() {
     });
 
     // Mutation: in `_SpansByOffset`, leave the blocks in the order they stand.
-    test('a heading in a table stays in it after text put before it', () {
-      _expectEdits(
-        'z\n\n<table><tr><td><details><summary>\n\n# a\n\n</summary></details>'
+    test('a heading in a table is numbered there after text put before it', () {
+      final MarkdownDocument edited = _expectEdits(
+        'z\n\n<b>\n\n<table><tr><td><details><summary>\n\n# a\n\n</summary></details>'
         '</td></tr>\n\nb\n\n</table>\n\n# a\n\nend',
         <_Edit>[_edit(0, 0, '# a\n\n')],
         _options(),
+      );
+      expect(
+        RegExp(
+          'id="([^"]*)"',
+        ).allMatches(edited.toHtml()).map((RegExpMatch m) => m[1]),
+        <String>['user-content-a', 'user-content-a-1', 'user-content-a-2'],
       );
     });
 
