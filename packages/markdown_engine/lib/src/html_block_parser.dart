@@ -4411,11 +4411,7 @@ final class _HtmlAstBuilder {
         sLine = holder.startLine;
         eLine = holder.endLine;
       } else if (lineOf != null) {
-        // A block with no source of its own is on the line of what stands
-        // before it, which it ends with, whether or not a line follows.
-        sLine = lineOf(
-          eOff == start && start > openSpan.startOffset ? start - 1 : start,
-        );
+        sLine = lineOf(start);
         eLine = eOff > start ? lineOf(eOff - 1) : sLine;
       } else {
         sLine = openSpan.startLine;

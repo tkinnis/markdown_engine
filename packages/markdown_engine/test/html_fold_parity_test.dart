@@ -2060,7 +2060,7 @@ void main() {
                   '    ParagraphNode 12..13 L4-4 h-1-b0',
                   '    ParagraphNode 22..25 L5-5 dlsub-2-b-1',
                   '    ParagraphNode 25..33 L5-5 h-1-b1',
-                  '    ParagraphNode 38..38 L5-5 h-1-b2',
+                  '    ParagraphNode 38..38 L6-6 h-1-b2',
                   '    CodeBlockNode 43..50 L7-8 dlsub-2-b-2',
                   '    ParagraphNode 54..55 L9-9 dlsub-2-b-3',
                 ],
