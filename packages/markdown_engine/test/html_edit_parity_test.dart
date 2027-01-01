@@ -5,6 +5,8 @@ import 'dart:math' as math;
 
 import 'package:markdown_engine/markdown_engine.dart';
 import 'package:markdown_engine/src/ast.dart';
+import 'package:markdown_engine/src/ast_walkers.dart'
+    show countHeadingsNumbered;
 import 'package:markdown_engine/src/document.dart' show documentMarkdownLayer;
 import 'package:markdown_engine/src/html_block_parser.dart'
     show
@@ -12,6 +14,8 @@ import 'package:markdown_engine/src/html_block_parser.dart'
         HtmlTokenProfile,
         HtmlTree,
         buildHtmlTree,
+        countFoldUnitConversions,
+        countInlineDrawChecks,
         foldFeedInlinesOfHolder,
         foldSplitGroupAt;
 import 'package:markdown_engine/src/html_fold.dart' show countBlockIdReads;
@@ -30,6 +34,9 @@ _Edit _edit(int at, int length, String insert) =>
 MarkdownOptions _options({
   int blockDepth = MarkdownBudgets.defaultMaxHtmlBlockDepth,
   int inlineDepth = MarkdownBudgets.defaultMaxHtmlInlineDepth,
+  int blocks = MarkdownBudgets.defaultMaxHtmlBlocks,
+  int inlines = MarkdownBudgets.defaultMaxHtmlInlines,
+  int listItems = MarkdownBudgets.defaultMaxHtmlListItems,
   MarkdownHtmlTagSet tagSet = MarkdownHtmlTagSet.github,
 }) => MarkdownOptions(
   resolveHtml: true,
@@ -38,12 +45,15 @@ MarkdownOptions _options({
   budgets: MarkdownBudgets(
     maxHtmlBlockDepth: blockDepth,
     maxHtmlInlineDepth: inlineDepth,
+    maxHtmlBlocks: blocks,
+    maxHtmlInlines: inlines,
+    maxHtmlListItems: listItems,
   ),
 );
 
 /// Each block of [blocks] on a line of its own, indented under the block that
-/// holds it, with its place in the source, its anchor and its inherited
-/// context.
+/// holds it, with its place in the source, its anchor, an HTML block's text
+/// and its inherited context.
 String _outline(List<MarkdownBlockNode> blocks) {
   final StringBuffer out = StringBuffer();
   void write(
@@ -59,6 +69,9 @@ String _outline(List<MarkdownBlockNode> blocks) {
     );
     if (block is HeadingNode) {
       out.write(' anchor ${block.slug}');
+    }
+    if (block is HtmlBlockNode) {
+      out.write(' literal ${Uri.encodeFull(block.literal)}');
     }
     final HtmlInheritedContext? context = htmlInheritedContextOf(block);
     if (context != null) {
@@ -87,6 +100,14 @@ String _outline(List<MarkdownBlockNode> blocks) {
   }
   return out.toString();
 }
+
+/// The entries of [document]'s outline, each on a line of its own.
+String _headings(MarkdownDocument document) => document.outline
+    .map(
+      (MarkdownOutlineItem item) =>
+          '${item.level} ${item.text} ${item.slug} ${item.line} ${item.span}',
+    )
+    .join('\n');
 
 /// The raw tags the blocks of [blocks] were written with, in their order.
 List<String> _writtenTags(List<MarkdownBlockNode> blocks) {
@@ -236,6 +257,8 @@ MarkdownDocument _expectEdits(
     text = text.replaceRange(edit.at, edit.at + edit.length, edit.insert);
     done.write(' -> ${Uri.encodeFull(text)}');
     final MarkdownDocument before = document;
+    // A document whose outline was read hands it to the next.
+    _headings(before);
     try {
       document = const IncrementalMarkdownParser()
           .parseIncremental(
@@ -254,6 +277,7 @@ MarkdownDocument _expectEdits(
     final String at = done.toString();
     expect(document.toHtml(), full.toHtml(), reason: at);
     expect(_outline(document.blocks), _outline(full.blocks), reason: at);
+    expect(_headings(document), _headings(full), reason: 'outline, $at');
     expect(
       _writtenTags(document.blocks),
       _writtenTags(full.blocks),
@@ -282,7 +306,23 @@ void _expectStreamed(
   MarkdownOptions options, {
   int size = 1,
   String? reason,
+}) => _expectChunks(
+  <String>[
+    for (int start = 0; start < source.length; start += size)
+      source.substring(start, math.min(start + size, source.length)),
+  ],
+  options,
+  reason: '${reason ?? ''} by $size',
+);
+
+/// [chunks] streamed one after the other, each published document and the
+/// finished one compared with a full parse of the text so far.
+void _expectChunks(
+  List<String> chunks,
+  MarkdownOptions options, {
+  String? reason,
 }) {
+  final String source = chunks.join();
   final StreamingMarkdownController controller = StreamingMarkdownController(
     options: options,
   );
@@ -292,16 +332,17 @@ void _expectStreamed(
       source.substring(0, end),
       options: options,
     );
-    final String at =
-        '${reason ?? ''} ${Uri.encodeFull(source)} to $end by $size';
+    final String at = '${reason ?? ''} ${Uri.encodeFull(source)} to $end';
     expect(streamed.toHtml(), full.toHtml(), reason: at);
     expect(_outline(streamed.blocks), _outline(full.blocks), reason: at);
+    expect(_headings(streamed), _headings(full), reason: 'outline, $at');
     expect(_sharedIds(streamed.blocks), isEmpty, reason: 'ids, $at');
   }
 
-  for (int start = 0; start < source.length; start += size) {
-    final int end = math.min(start + size, source.length);
-    controller.append(source.substring(start, end));
+  int end = 0;
+  for (final String chunk in chunks) {
+    controller.append(chunk);
+    end += chunk.length;
     expectParsed(end);
   }
   controller.finish();
@@ -358,6 +399,18 @@ const List<String> _tags = <String>[
   '<table>',
   '<pre>',
   '</pre>',
+  '<code>',
+  '</code>',
+  '<u>',
+  '<math>',
+  '<h>',
+  '<select>',
+  '<option>',
+  '<figcaption>',
+  '</figcaption>',
+  '</figure>',
+  '</dl>',
+  '</dd>',
 ];
 
 const List<String> _blocks = <String>[
@@ -386,6 +439,13 @@ const List<String> _blocks = <String>[
   't\n: # a',
   't\n: <b>',
   't\n\n: <div>x</div>',
+  'x<hr>y',
+  'a<div>b</div>',
+  '# a<hr>b',
+  '- a\n- a\n- a',
+  '- # a\n\n  b\n- # a\n\n  b',
+  '<',
+  '/',
 ];
 
 const List<String> _separators = <String>['\n\n', '\n\n', '\n\n\n', '\n'];
@@ -1127,6 +1187,10 @@ void main() {
           ('a term', '<dl><dt>', '</dt><dd>d</dd></dl>'),
           ('preformatted text', 'a<pre>', '</pre>'),
         ]) {
+      // GitHub drops a figure and its caption.
+      final MarkdownOptions options = _options(
+        tagSet: MarkdownHtmlTagSet.engine,
+      );
       const String inner = '# a\n\n> # a\n\n# a';
       test('in $name', () {
         final String source = '# a\n\n$open\n\n$inner\n\n$close\n\n# a\n';
@@ -1145,16 +1209,59 @@ void main() {
             edit,
             _edit(0, 0, '# a\n\n'),
             _edit(0, 5, ''),
-          ], _options());
+          ], options);
+          expect(
+            edited.toHtml(),
+            contains(RegExp(r'<[a-z]+>$').firstMatch(open)![0]),
+          );
           final List<String?> anchors = RegExp('id="([^"]*)"')
               .allMatches(edited.toHtml())
               .map((RegExpMatch match) => match[1])
               .toList();
           expect(anchors.toSet(), hasLength(anchors.length));
         }
-        _expectStreamed(source, _options());
+        _expectStreamed(source, options);
       });
     }
+
+    // Mutations: in `_absorbedByNode`, give every heading to the last node, or
+    // the first.
+    test('in the node that holds it', () {
+      for (final String source in <String>[
+        '<details><summary>\n\n# a\n</details>a\n\n#\n#a',
+        '<details><summary>\n\n#\n</details>a\n\n#\n#',
+        '<b>a\n\na<pre>[^1]\n[^1]:# a\n# a',
+      ]) {
+        _expectStreamed(source, _options());
+        _expectStreamed(source, _options(), size: 2);
+        _expectStreamed(source, _options(), size: 7);
+      }
+    });
+
+    // Mutation: in `windowHeadingsDiffer`, pass over the headings inline
+    // content took in.
+    test('as an edit turns it into a block', () {
+      _expectEdits('<details><summary>\n\n# a\n\n</details>\n\n# a', <_Edit>[
+        _edit(19, 0, '<hr>'),
+      ], _options());
+    });
+
+    // Mutation: in `IncrementalMarkdownParser`, leave out what the fold says
+    // of the headings it took in.
+    test('as an edit moves text into an HTML heading', () {
+      _expectEdits('>\n\na<pre>\n<h2>a<h\n\n# a', <_Edit>[
+        _edit(0, 0, '</figcaption></figure>'),
+      ], const MarkdownOptions.github());
+    });
+
+    // Mutation: in `_absorbHeadings`, let the unit record a memo.
+    test('and by the unit of the stream that holds it', () {
+      _expectStreamed(
+        '</dt><dd>\n\nb\n\n<details><summary>\n\n# a\n\n</summary>\n\nb\n\n'
+        '</details>\n\n</b>\n\n<summary>\n\n<h2>a</h2>',
+        _options(),
+      );
+    });
 
     // Mutations: the two above.
     test('in a summary left open', () {
@@ -1293,6 +1400,133 @@ void main() {
     }
   });
 
+  group('A stream that leaves an element open gives what follows', () {
+    // Mutation: in `settledFoldCount`, hold back a node of white space.
+    test('though the line between two blocks of a code element is text', () {
+      for (final String source in <String>[
+        'a <code>\n\n<table><tr><td>x</td></tr></table>\n\nmore text\n\nend',
+        'a <code>\n\n<ul><li>x</li></ul>\n\nc',
+        '<b>a\n\n<code>\n\n<table>',
+        '<code>a\n\n<i>\n\n<ul>',
+      ]) {
+        _expectStreamed(source, _options());
+      }
+      _expectStreamed(
+        '<code>a\n\n<e>\n\n<dl>',
+        _options(tagSet: MarkdownHtmlTagSet.engine),
+      );
+    });
+
+    // Mutation: in `leafStandsWhole`'s rule, leave out
+    // `_holdsForeignElement`.
+    test('though the paragraph after it holds a tag that ends it', () {
+      for (final (MarkdownHtmlTagSet tagSet, String tail)
+          in <(MarkdownHtmlTagSet, String)>[
+            (MarkdownHtmlTagSet.github, 'math><summary>'),
+            (MarkdownHtmlTagSet.github, 'svg><title><summary>'),
+            (MarkdownHtmlTagSet.engine, 'math><figcaption>'),
+          ]) {
+        final MarkdownOptions options = _options(tagSet: tagSet);
+        _expectChunks(<String>['<i>\n\n<', tail], options);
+        _expectStreamed('<i>\n\n<$tail', options);
+      }
+    });
+
+    // Mutation: in `_spanForLiteralRange`, read the line of an empty block
+    // from where it starts.
+    test('and an empty block in it on the line it ends', () {
+      _expectChunks(<String>[
+        '<dd><div>\n\n[^1]:\n[^1]</div>\n\n',
+        '[',
+        '^1]:',
+      ], _options());
+    });
+  });
+
+  group('Where a budget stops the HTML', () {
+    // Mutation: in `convertFoldRunTree`, leave out `_recordOmittedHeadings`.
+    for (final (String name, String source, _Edit edit, MarkdownOptions options)
+        in <(String, String, _Edit, MarkdownOptions)>[
+          (
+            'maxHtmlBlocks',
+            'x<hr>|\n\n# a',
+            _edit(0, 0, '# a\n<u>'),
+            _options(blocks: 2),
+          ),
+          (
+            'maxHtmlInlines',
+            '# a\n<p>a<ul><\n\n',
+            _edit(15, 0, '# a'),
+            _options(inlines: 1),
+          ),
+          (
+            'the default budgets',
+            'w\n\n${'a<hr>b\n\n' * 400}# Notes\n\nend\n',
+            _edit(0, 0, '# Notes\n\nw<i>\n\n'),
+            _options(),
+          ),
+        ]) {
+      test('the headings past it are numbered, $name', () {
+        final MarkdownDocument edited = _expectEdits(source, <_Edit>[
+          edit,
+        ], options);
+        final List<String?> anchors = RegExp(
+          'id="([^"]*)"',
+        ).allMatches(edited.toHtml()).map((RegExpMatch m) => m[1]).toList();
+        expect(anchors, hasLength(2));
+        expect(anchors.toSet(), hasLength(2));
+      });
+    }
+
+    // Mutation: in `convertFoldRunTree`, leave out `_standsFor` round the copy
+    // of the last block.
+    test('a split heading keeps its anchor', () {
+      const String source = '# <li>b<b>';
+      final MarkdownOptions options = _options(blocks: 2);
+      _expectChunks(<String>[source], options);
+      _expectStreamed(source, options);
+      final HeadingNode heading =
+          _engine.parse(source, options: options).blocks.first as HeadingNode;
+      expect(heading.slug, 'b');
+    });
+
+    // Mutation: in `_absorbedByNode`, treat a heading of the footnote section
+    // as one of the blocks it was written between.
+    test('a footnote heading past it is numbered with its section', () {
+      _expectStreamed(
+        '<b>\n]\n\n[^1]:#\n</b>\n\n<b>[^1]\n\n<details>><div>\n\n#',
+        _options(blocks: 3),
+      );
+    });
+
+    // Mutation: in `_foldUnitFromMemo`, leave the items of the unit out of the
+    // count.
+    test('a list item past maxHtmlListItems is left out', () {
+      final MarkdownOptions options = _options(listItems: 1);
+      _expectChunks(<String>['</table>#<li><li>\n\n*', 'c'], options);
+      _expectEdits('<li><li>\n\n\n\n1', <_Edit>[
+        _edit(10, 2, '<option>- [ ] 1. a\n'),
+        _edit(17, 1, ''),
+      ], options);
+    });
+
+    // Mutations: in `_itemsFit`, answer `true`; there, ask for room alone
+    // where the budget refused an item.
+    test('a list takes the items the lists before it leave room for', () {
+      const String text = 'aaaaaaaaaaaaaaaaaaa';
+      const String list = '<ul><li>y</li></ul>';
+      const String rest =
+          '\n\n<ul><li>x</li></ul>\n\nb\n\n<ul><li>x</li></ul>\n\nend\n';
+      final MarkdownOptions options = _options(listItems: 2);
+      _expectEdits('<b>\n\n$text$rest', <_Edit>[
+        _edit(5, text.length, list),
+      ], options);
+      _expectEdits('<b>\n\n$list$rest', <_Edit>[
+        _edit(5, list.length, text),
+      ], options);
+    });
+  });
+
   group('An item of a list keeps its ids', () {
     List<List<String>> itemIds(MarkdownDocument document) => <List<String>>[
       for (final ListItemNode item
@@ -1381,6 +1615,12 @@ void main() {
     );
   });
 
+  // Mutation: in `_foldUnitFromMemo`, note no part over the added line feed.
+  test('An HTML block that ends the text ends without a line end', () {
+    _expectEdits('<l>\n\n/\n\n<p>', <_Edit>[_edit(5, 1, '')], _options());
+    _expectEdits('<c>\n\n\n\n<p>', <_Edit>[_edit(5, 0, 't')], _options());
+  });
+
   // Mutation: in `rebuildContainerBlock`, read a quote's blocks as they are
   // stored.
   test('The outline follows a heading two edits move', () {
@@ -1391,6 +1631,124 @@ void main() {
     );
     expect(edited.outline.last.span.startOffset, 21);
     expect(edited.outline.last.line, 7);
+  });
+
+  // Mutation: in `HtmlRunBuilderState.sameAs`, leave out `_pendingInline`.
+  group('The content after a closed inline element starts anew', () {
+    for (final (String source, _Edit edit) in <(String, _Edit)>[
+      ('<b>\n\n<h>a</h>\n\n</b>\n\n<b>', _edit(7, 0, '/l')),
+      ('<b><\n<details>\n\n</details>\n\n</b>\n\n<e>', _edit(16, 0, 'a')),
+      (
+        '<b>\n\n<details><dt></details>\n\nd\n\n</b>\n\n<n><\n',
+        _edit(28, 0, 'a'),
+      ),
+    ]) {
+      test(Uri.encodeFull(source), () {
+        _expectEdits(source, <_Edit>[edit], _options());
+      });
+    }
+  });
+
+  // Mutation: in `_drawsInline`, read the children from the first each time.
+  test('A parse reads the blocks of an element left open once', () {
+    int checks(String open, int blocks) => countInlineDrawChecks(
+      () => _engine.parse(
+        '$open\n\n${'a *b*\n\n- c\n\n' * blocks}',
+        options: _options(),
+      ),
+    ).$2;
+
+    for (final String open in <String>['<b>', '<b><i>', '<b>\n\n</i>']) {
+      final int few = checks(open, 50);
+      expect(few, greaterThan(0));
+      expect(checks(open, 200), lessThan(5 * few), reason: open);
+    }
+  });
+
+  group('The work of an edit does not grow with the document', () {
+    // Mutations: in `IncrementalMarkdownParser`, count every document that
+    // holds a heading in a summary as changed; in `windowHeadingsDiffer`,
+    // ignore what the previous node held.
+    test('where a summary holds a heading', () {
+      int numbered(String prefix, int headings, _Edit edit) {
+        final MarkdownDocument before = _engine.parse(
+          '$prefix${'# h\n\ntext\n\n' * headings}end\n',
+          options: _options(),
+        );
+        final MarkdownDocument opened = const IncrementalMarkdownParser()
+            .parseIncremental(
+              before.source.replaceRange(
+                edit.at,
+                edit.at + edit.length,
+                edit.insert,
+              ),
+              previousDocument: before,
+              editStartOffset: edit.at,
+              editOldEndOffset: edit.at + edit.length,
+              editNewEndOffset: edit.at + edit.insert.length,
+              options: _options(),
+            )
+            .document;
+        final int at = opened.source.length - 1;
+        final (MarkdownDocument typed, int count) = countHeadingsNumbered(
+          () => const IncrementalMarkdownParser()
+              .parseIncremental(
+                opened.source.replaceRange(at, at, 'x'),
+                previousDocument: opened,
+                editStartOffset: at,
+                editOldEndOffset: at,
+                editNewEndOffset: at + 1,
+                options: _options(),
+              )
+              .document,
+        );
+        expect(
+          typed.toHtml(),
+          _engine.parse(typed.source, options: _options()).toHtml(),
+        );
+        return count;
+      }
+
+      const String summary =
+          '<details><summary>\n\n# h\n\n</summary></details>\n\n';
+      for (final int headings in <int>[50, 200]) {
+        expect(numbered(summary, headings, _edit(0, 0, 'z\n\n')), 0);
+        expect(
+          numbered(summary, headings, _edit(0, summary.length, '')),
+          0,
+          reason: 'after the summary is gone',
+        );
+      }
+    });
+
+    // Mutation: in `_absorbHeadings`, leave the unit's flag set for every unit
+    // after the first that holds a heading.
+    test('where a stream goes on after a heading in a summary', () {
+      int conversions(int items) {
+        final StreamingMarkdownController
+        controller = StreamingMarkdownController(options: _options())
+          ..append(
+            '<div>\n\n<details><summary>\n\n# same\n\n\n\nb\n\n</details>\n\n'
+            '${'- <details><summary>s</summary>\n\n  b\n\n  </details>\n\n' * items}',
+          );
+        controller.document;
+        // The first paragraph after the list ends its last item.
+        controller.append('z');
+        controller.document;
+        final (_, int count) = countFoldUnitConversions(() {
+          for (int i = 0; i < 10; i++) {
+            controller.append('z');
+            controller.document;
+          }
+        });
+        controller.dispose();
+        return count;
+      }
+
+      final int few = conversions(50);
+      expect(conversions(200), few);
+      expect(few, lessThan(50));
+    });
   });
 
   // Left out, as they differ for causes of their own: the anchors of a
@@ -1404,6 +1762,10 @@ void main() {
       _options(tagSet: MarkdownHtmlTagSet.engine),
       const MarkdownOptions(smartPunctuation: false),
       const MarkdownOptions.github(),
+      _options(blocks: 1),
+      _options(blocks: 3),
+      _options(inlines: 2),
+      _options(listItems: 1),
     ];
 
     /// A document of a few units, the first a tag or a block.

@@ -1,4 +1,7 @@
+import 'package:meta/meta.dart' show visibleForTesting;
+
 import 'ast.dart';
+import 'debug_counters.dart';
 import 'html_block_parser.dart';
 import 'options.dart';
 import 'security.dart';
@@ -272,6 +275,19 @@ String? fixedHeadingSlug(
   required bool hasExplicitId,
 }) => hasExplicitId ? explicitId : (options.headingSlugs ? '' : null);
 
+final DebugCounterSlot<DebugStepCount> _headingsNumbered =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Runs [action] and returns its result paired with the number of headings a
+/// walk over the document's blocks numbered inside [action]
+/// ([resolveHeadingSlug]). Counted in debug builds only.
+@visibleForTesting
+(T, int) countHeadingsNumbered<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _headingsNumbered.run(counter, action);
+  return (result, counter.count);
+}
+
 /// Resolves [heading]'s slug under [options], advancing [generator] only
 /// when [headingTakesGeneratedSlug] holds.
 @pragma('vm:prefer-inline')
@@ -280,6 +296,10 @@ String? resolveHeadingSlug(
   MarkdownOptions options,
   HeadingSlugGenerator generator,
 ) {
+  assert(() {
+    _headingsNumbered.current?.count++;
+    return true;
+  }());
   return headingTakesGeneratedSlug(heading, options)
       ? generator.generate(headingSlugBaseOf(heading))
       : fixedHeadingSlug(

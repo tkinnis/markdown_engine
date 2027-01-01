@@ -701,6 +701,7 @@ final class IncrementalMarkdownParser {
     // shares with its previous one, which the heading check passes over.
     // `null` when no fold ran, and the window is the parsed blocks alone.
     Map<List<MarkdownBlockNode>, SharedChildEnds>? sharedEnds;
+    bool absorbsHeadings = false;
     if (effective.resolveHtml &&
         (!prevRunIndex.isEmpty || (dirtyBits?.contains(true) ?? false))) {
       sharedEnds = Map<List<MarkdownBlockNode>, SharedChildEnds>.identity();
@@ -727,6 +728,7 @@ final class IncrementalMarkdownParser {
         lineDelta: lineDelta,
       );
       runIndex = refold.runIndex;
+      absorbsHeadings = refold.absorbsHeadings;
       foldStart = refold.foldStart;
       prevFoldEnd = refold.previousFoldEnd;
       foldEnd = refold.foldEnd;
@@ -776,11 +778,9 @@ final class IncrementalMarkdownParser {
 
     // The fold window's blocks the edit left as they were, at its ends and
     // inside a container it rebuilt, hold the headings they held; a window
-    // no fold widened is searched whole. A fold reads the headings inline
-    // content took in from the Markdown layer, with the slugs they have there.
+    // no fold widened is searched whole.
     final bool headingsChanged =
-        runIndex.absorbsHeadings ||
-        prevRunIndex.absorbsHeadings ||
+        absorbsHeadings ||
         (sharedEnds == null
             ? _rangeHoldsHeading(prevBlocks, foldStart, prevFoldEnd) ||
                   _rangeHoldsHeading(foldBlocks, foldStart, foldEnd)
@@ -2164,7 +2164,8 @@ typedef EditMove = ({int oldEnd, int offsetDelta, int lineDelta});
 /// items with it. One block left on each side, a container of the same
 /// kind holding as many child lists, is compared by its child lists in the
 /// same way, from the ends a reconcile found the two lists share
-/// ([sharedEnds]) on.
+/// ([sharedEnds]) on, unless it holds headings no child list does
+/// ([HtmlRunAttachment.absorbedHeadings]).
 @visibleForTesting
 bool windowHeadingsDiffer(
   List<MarkdownBlockNode> prev,
@@ -2210,6 +2211,9 @@ bool windowHeadingsDiffer(
   if (prevEnd - prevStart == 1 && nextEnd - nextStart == 1) {
     final MarkdownBlockNode was = prev[prevStart];
     final MarkdownBlockNode now = next[nextStart];
+    if (absorbedHeadingsOf(was) != null || absorbedHeadingsOf(now) != null) {
+      return true;
+    }
     if (was.runtimeType == now.runtimeType &&
         was is! HtmlBlockNode &&
         holdsChildBlockLists(was) &&

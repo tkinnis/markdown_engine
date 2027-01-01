@@ -3859,9 +3859,14 @@ final class _HtmlAstBuilder {
         if (memo.originals[k]) {
           (_foldOriginals ??= Set<MarkdownBlockNode>.identity()).add(part);
         }
+        if (k >= memo.overLineEndFrom) {
+          _noteOverAddedLineEnd(part);
+        }
       }
       _blockCount += memo.blocks;
       _inlineCount += memo.inlines;
+      _listItemCount += memo.items;
+      _capsItems = _capsItems || memo.capsItems;
       if (memo.maxUlDepth > _maxUlDepth) {
         _maxUlDepth = memo.maxUlDepth;
       }
@@ -3910,6 +3915,14 @@ final class _HtmlAstBuilder {
     return false;
   }
 
+  /// Notes [part], a block taken from an earlier conversion that made it over
+  /// the line feed added after the source, as the conversion noted its span.
+  void _noteOverAddedLineEnd(MarkdownBlockNode part) {
+    if (part.span.endOffset == _addedLineEnd) {
+      (_spansOverAddedLineEnd ??= Set<SourceSpan>.identity()).add(part.span);
+    }
+  }
+
   /// Whether [memo] stands for a conversion here: no budget refused a node,
   /// no first fragment is pending, the active inline wrappers, heading
   /// level and list nesting are the ones it was recorded under, and, when
@@ -3927,7 +3940,8 @@ final class _HtmlAstBuilder {
         _activeWrappers.length != memo.wrappers.length ||
         _enclosingListOrdered.length != memo.enclosingListOrdered.length ||
         _blockCount + memo.blocks > budgets.maxHtmlBlocks ||
-        _inlineCount + memo.inlines > budgets.maxHtmlInlines) {
+        _inlineCount + memo.inlines > budgets.maxHtmlInlines ||
+        !_itemsFit(memo.items, memo.capsItems ? memo.itemsBefore : null)) {
       return false;
     }
     for (int i = 0; i < memo.wrappers.length; i++) {
@@ -3943,6 +3957,14 @@ final class _HtmlAstBuilder {
     return true;
   }
 
+  /// Whether an earlier conversion that admitted [items] list items stands
+  /// here under `MarkdownBudgets.maxHtmlListItems`: where the budget has room
+  /// for them, or, when it refused the conversion an item after [cappedAfter]
+  /// others, after as many.
+  bool _itemsFit(int items, int? cappedAfter) => cappedAfter == null
+      ? _listItemCount + items <= budgets.maxHtmlListItems
+      : _listItemCount == cappedAfter;
+
   /// Starts recording the conversion of a unit that appends to [out], or
   /// answers `null` when a budget refused a node or a first fragment is
   /// pending.
@@ -3957,6 +3979,8 @@ final class _HtmlAstBuilder {
       settled: _admittedSlots == _openSlots.length && _pendingSpaceSlots == 0,
       blockCount: _blockCount,
       inlineCount: _inlineCount,
+      itemCount: _listItemCount,
+      capsItems: _capsItems,
       headingElements: _headingElementByIdentity?.length ?? 0,
       nestedIds: _nestedIdCounter,
       nestedInMemos: _nestedInMemos,
@@ -3978,6 +4002,7 @@ final class _HtmlAstBuilder {
     _unitHasHeadings = false;
     _unitHasCustomSlugs = false;
     _holdsIds = false;
+    _capsItems = false;
     return recording;
   }
 
@@ -3995,6 +4020,7 @@ final class _HtmlAstBuilder {
     final bool hasHeadings = _unitHasHeadings;
     final bool hasCustom = _unitHasCustomSlugs;
     final bool holdsIds = _holdsIds;
+    final bool capsItems = _capsItems;
     // The unit around this one reached what this one did.
     if (recording.maxUlDepth > _unitMaxUl) {
       _unitMaxUl = recording.maxUlDepth;
@@ -4005,6 +4031,7 @@ final class _HtmlAstBuilder {
     _unitHasHeadings = recording.hasHeadings || hasHeadings;
     _unitHasCustomSlugs = recording.hasCustomHeadingSlugs || hasCustom;
     _holdsIds = recording.holdsIds || holdsIds;
+    _capsItems = recording.capsItems || capsItems;
     final bool admits =
         _blockCount != recording.blockCount ||
         _inlineCount != recording.inlineCount ||
@@ -4041,6 +4068,11 @@ final class _HtmlAstBuilder {
                 in headings.entries.skip(recording.headingElements))
               (entry.key, entry.value),
           ];
+    int overLineEndFrom = parts.length;
+    while (overLineEndFrom > 0 &&
+        _isOverAddedLineEnd(parts[overLineEndFrom - 1].span)) {
+      overLineEndFrom--;
+    }
     // A later conversion reads the unit through its memo, which makes no
     // id.
     _nestedInMemos =
@@ -4056,8 +4088,12 @@ final class _HtmlAstBuilder {
         for (final MarkdownBlockNode part in parts)
           originals?.contains(part) ?? false,
       ],
+      overLineEndFrom: overLineEndFrom,
       blocks: _blockCount - recording.blockCount,
       inlines: _inlineCount - recording.inlineCount,
+      items: _listItemCount - recording.itemCount,
+      itemsBefore: recording.itemCount,
+      capsItems: capsItems,
       maxUlDepth: maxUl,
       maxOlDepth: maxOl,
       hasHeadings: hasHeadings,
@@ -4104,10 +4140,11 @@ final class _HtmlAstBuilder {
   Map<Object, HtmlElement>? _headingElementByIdentity;
 
   /// In a fold conversion, the Markdown headings that stand inside an element
-  /// whose content converts to inlines, in the conversion's order.
+  /// whose content converts to inlines, in the conversion's order, and those a
+  /// budget left out after them.
   final List<AbsorbedHeading> _absorbedHeadings = <AbsorbedHeading>[];
 
-  /// Whether such an element held a heading element, Markdown's or HTML's:
+  /// Whether such a heading element was met, Markdown's or HTML's:
   /// the resolution of the Markdown layer numbered it among the headings,
   /// where the document the run makes may hold no heading for it.
   bool _absorbsHeadings = false;
@@ -4116,16 +4153,61 @@ final class _HtmlAstBuilder {
   /// inlines, in a fold conversion. A heading with a tree of its own is
   /// written from that, without an anchor.
   void _absorbHeadings(HtmlElement element) {
-    if (!_fold) {
-      return;
+    if (_fold && _recordHeadings(element.children, null)) {
+      // A memo does not replay the record, so the unit converts again.
+      _unitHasHeadings = true;
+      _stretchHeadings = true;
     }
+  }
+
+  /// Records the headings of a fold conversion a budget stopped that
+  /// [blocks], the blocks it made of the children of [home], leave out from
+  /// [start], where its run starts: the export writes the whole run.
+  void _recordOmittedHeadings(
+    HtmlElement home,
+    List<MarkdownBlockNode> blocks,
+    int start,
+  ) {
+    final Set<int> held = <int>{
+      for (final AbsorbedHeading absorbed in _absorbedHeadings)
+        absorbed.startOffset,
+    };
+    void collect(MarkdownBlockNode node, int offsetDelta, int lineDelta) {
+      if (node is HeadingNode) {
+        held.add(node.span.startOffset + offsetDelta);
+      } else if (holdsChildBlockLists(node)) {
+        forEachChildBlockListWithDeltas(node, offsetDelta, lineDelta, (
+          List<MarkdownBlockNode> children,
+          int childOffsetDelta,
+          int childLineDelta,
+        ) {
+          for (final MarkdownBlockNode child in children) {
+            collect(child, childOffsetDelta, childLineDelta);
+          }
+        });
+      }
+    }
+
+    for (final MarkdownBlockNode node in blocks) {
+      collect(node, 0, 0);
+    }
+    _recordHeadings(
+      home.children,
+      (int offset) => offset >= start && !held.contains(offset),
+    );
+  }
+
+  /// Records the heading elements inside [nodes], those alone that start
+  /// where [wanted] says when it is given, and answers whether there is one.
+  bool _recordHeadings(List<HtmlNode> nodes, bool Function(int)? wanted) {
+    bool found = false;
     void block(MarkdownBlockNode node, int offsetDelta, int lineDelta) {
       if (node is HeadingNode) {
-        _absorbsHeadings = true;
-        _absorbedHeadings.add((
-          startOffset: node.span.startOffset + offsetDelta,
-          heading: node,
-        ));
+        final int startOffset = node.span.startOffset + offsetDelta;
+        if (wanted == null || wanted(startOffset)) {
+          found = true;
+          _absorbedHeadings.add((startOffset: startOffset, heading: node));
+        }
       } else if (holdsChildBlockLists(node)) {
         forEachChildBlockListWithDeltas(node, offsetDelta, lineDelta, (
           List<MarkdownBlockNode> children,
@@ -4149,19 +4231,19 @@ final class _HtmlAstBuilder {
           block(whole, 0, 0);
           continue;
         }
-        if (_isHeadingTagId(node.tagId)) {
-          _absorbsHeadings = true;
+        if (_isHeadingTagId(node.tagId) &&
+            (wanted == null || wanted(node.literalStart))) {
+          found = true;
         }
         walk(node.children);
       }
     }
 
-    walk(element.children);
-    if (_absorbsHeadings) {
-      // A memo does not replay the record, so the unit converts again.
-      _unitHasHeadings = true;
-      _stretchHeadings = true;
+    walk(nodes);
+    if (found) {
+      _absorbsHeadings = true;
     }
+    return found;
   }
 
   /// Memoizes whether a non-block [HtmlElement] contains a structural block
@@ -4207,6 +4289,11 @@ final class _HtmlAstBuilder {
   int _blockCount = 0;
   int _inlineCount = 0;
   int _listItemCount = 0;
+
+  /// Whether `MarkdownBudgets.maxHtmlListItems` refused an item since the
+  /// unit being converted began, or the conversion outside every unit: what
+  /// it then makes depends on how many items came before it.
+  bool _capsItems = false;
   int _nestedIdCounter = 0;
 
   /// How many of the nested ids made ([_nestedIdCounter]) were made inside
@@ -6733,7 +6820,7 @@ final class _HtmlAstBuilder {
     if (headings ||
         _blockCount + blocks > budgets.maxHtmlBlocks ||
         _inlineCount + inlines > budgets.maxHtmlInlines ||
-        _listItemCount + items > budgets.maxHtmlListItems) {
+        !_itemsFit(items, old.capsItems ? old.itemsBefore : null)) {
       return startIdx;
     }
     assert(() {
@@ -6753,6 +6840,7 @@ final class _HtmlAstBuilder {
     _inlineCount += inlines;
     _listItemCount += items;
     _holdsIds = _holdsIds || old.holdsIds;
+    _capsItems = _capsItems || old.capsItems;
     _reachFlow(run, ul, ol);
     final _FlowRecord? record = run.record;
     if (record != null) {
@@ -6855,7 +6943,7 @@ final class _HtmlAstBuilder {
         ((d != 0 || ld != 0) && old.lastFixed >= oldPos) ||
         _blockCount + blocks > budgets.maxHtmlBlocks ||
         _inlineCount + inlines > budgets.maxHtmlInlines ||
-        _listItemCount + items > budgets.maxHtmlListItems) {
+        !_itemsFit(items, old.capsItems ? old.itemsBefore + oldItems : null)) {
       return false;
     }
     assert(() {
@@ -6926,6 +7014,7 @@ final class _HtmlAstBuilder {
     _inlineCount += inlines;
     _listItemCount += items;
     _holdsIds = _holdsIds || old.holdsIds;
+    _capsItems = _capsItems || old.capsItems;
     _admittedSlots = old.endAdmitted;
     _reachFlow(run, ul, ol);
     return true;
@@ -7002,6 +7091,9 @@ final class _HtmlAstBuilder {
       if (flag & 2 != 0) {
         (_foldOriginals ??= Set<MarkdownBlockNode>.identity()).add(part);
       }
+      if (flag & 4 != 0) {
+        _noteOverAddedLineEnd(part);
+      }
     }
   }
 
@@ -7066,7 +7158,9 @@ final class _HtmlAstBuilder {
           ..endItems = _listItemCount - run.items
           ..endNested = _nestedOutsideMemos - run.nested
           ..endAdmitted = _admittedSlots
-          ..holdsIds = _holdsIds;
+          ..holdsIds = _holdsIds
+          ..itemsBefore = run.items
+          ..capsItems = _capsItems;
         owner._flowRecord = record;
         owner._standsFor?._flowRecord = record;
       }
@@ -7078,7 +7172,9 @@ final class _HtmlAstBuilder {
   }
 
   /// Whether each block of the output [out] of the list [run] converted is
-  /// a unit (bit 0) or a node of the Markdown layer (bit 1): read from the
+  /// a unit (bit 0), a node of the Markdown layer (bit 1) or one whose
+  /// content goes on over the line feed added after the source (bit 2,
+  /// [_isOverAddedLineEnd]): read from the
   /// records the list took blocks from, and from the sets for those it
   /// converted. A fold list's mapping reads the blocks of its own list and
   /// those of the lists of elements nested in it alike.
@@ -7096,7 +7192,8 @@ final class _HtmlAstBuilder {
       final MarkdownBlockNode part = out[p];
       flags[p - run.outBase] =
           ((units?.contains(part) ?? false) ? 1 : 0) |
-          ((originals?.contains(part) ?? false) ? 2 : 0);
+          ((originals?.contains(part) ?? false) ? 2 : 0) |
+          (_isOverAddedLineEnd(part.span) ? 4 : 0);
     }
     final _FlowRecord? suffix = run.suffixFrom;
     if (suffix != null) {
@@ -9756,6 +9853,7 @@ final class _HtmlAstBuilder {
     final bool ordered =
         _enclosingListOrdered.isNotEmpty && _enclosingListOrdered.last;
     if (_listItemCount >= budgets.maxHtmlListItems) {
+      _capsItems = true;
       // The item is past the fragment's cap: its one-item list keeps the
       // count with no item, and the item's content is not converted.
       if (!_admitBlock()) {
@@ -10150,6 +10248,7 @@ final class _HtmlAstBuilder {
         // The cap counts items across the fragment. Each item past it is
         // counted and not converted, nor is the bare content attached to it.
         omittedItemCount = pendingItems.length - p;
+        _capsItems = true;
         break;
       }
       if (_stopped) {
@@ -15525,8 +15624,12 @@ final class _FoldUnitMemo {
     required this.parts,
     required this.units,
     required this.originals,
+    required this.overLineEndFrom,
     required this.blocks,
     required this.inlines,
+    required this.items,
+    required this.itemsBefore,
+    required this.capsItems,
     required this.maxUlDepth,
     required this.maxOlDepth,
     required this.hasHeadings,
@@ -15547,8 +15650,21 @@ final class _FoldUnitMemo {
   final List<MarkdownBlockNode> parts;
   final List<bool> units;
   final List<bool> originals;
+
+  /// The first of the last [parts] whose content goes on over the line feed
+  /// added after the source ([_HtmlAstBuilder._isOverAddedLineEnd]); their
+  /// number when none does.
+  final int overLineEndFrom;
   final int blocks;
   final int inlines;
+
+  /// The list items the unit admitted, after [itemsBefore] others.
+  final int items;
+  final int itemsBefore;
+
+  /// Whether the list-item budget refused the unit one
+  /// ([_HtmlAstBuilder._capsItems]).
+  final bool capsItems;
   final int maxUlDepth;
   final int maxOlDepth;
   final bool hasHeadings;
@@ -15602,8 +15718,12 @@ final class _FoldUnitMemo {
     ]),
     units: units,
     originals: originals,
+    overLineEndFrom: overLineEndFrom,
     blocks: blocks,
     inlines: inlines,
+    items: items,
+    itemsBefore: itemsBefore,
+    capsItems: capsItems,
     maxUlDepth: maxUlDepth,
     maxOlDepth: maxOlDepth,
     hasHeadings: hasHeadings,
@@ -15632,6 +15752,8 @@ final class _FoldUnitRecording {
     required this.settled,
     required this.blockCount,
     required this.inlineCount,
+    required this.itemCount,
+    required this.capsItems,
     required this.headingElements,
     required this.maxUlDepth,
     required this.maxOlDepth,
@@ -15656,6 +15778,8 @@ final class _FoldUnitRecording {
   final bool settled;
   final int blockCount;
   final int inlineCount;
+  final int itemCount;
+  final bool capsItems;
   final int headingElements;
   final int maxUlDepth;
   final int maxOlDepth;
@@ -15678,6 +15802,12 @@ final class _ElementFlow {
   HtmlElement? standsFor;
   ListAncestry? nestedAs;
   _HeadingTextRecord? headingText;
+
+  /// How many of the element's children were read to tell whether it draws
+  /// something, and the last of them: those before it draw nothing
+  /// ([HtmlTreeBuilder._drawsInline]).
+  int drawnRead = 0;
+  HtmlNode? drawnLast;
 
   /// For an element a resumed run copied ([HtmlTreeBuilder.resumeRun]), the
   /// element it stands for: the element of the run the copy was made from,
@@ -15906,8 +16036,9 @@ final class _FlowRecord {
   /// container's children whole ([_HtmlAstBuilder._noteChildEnds]).
   List<MarkdownBlockNode>? view;
 
-  /// Whether each of the list's blocks is a unit (bit 0) or a node of the
-  /// Markdown layer (bit 1) ([_HtmlAstBuilder._flowFlags]).
+  /// Whether each of the list's blocks is a unit (bit 0), a node of the
+  /// Markdown layer (bit 1) or one over the line feed added after the source
+  /// (bit 2) ([_HtmlAstBuilder._flowFlags]).
   List<int> flags = const <int>[];
   int endBlocks = 0;
   int endInlines = 0;
@@ -15918,6 +16049,12 @@ final class _FlowRecord {
   /// Whether the unit the list is in held, by the list's end, a node whose
   /// id a conversion made ([_HtmlAstBuilder._holdsIds]).
   bool holdsIds = false;
+
+  /// The list items admitted before the list, and whether the unit the list
+  /// is in was, by the list's end, refused one
+  /// ([_HtmlAstBuilder._capsItems]).
+  int itemsBefore = 0;
+  bool capsItems = false;
 
   /// The greatest index of [out] whose block holds child blocks, which a
   /// move does not shift whole ([_FoldUnitMemo._movable]); -1 for none.
@@ -16480,6 +16617,20 @@ MarkdownBlockNode shiftedFoldPart(
 
 final DebugCounterSlot<DebugStepCount> _foldUnitConversions =
     DebugCounterSlot<DebugStepCount>();
+
+final DebugCounterSlot<DebugStepCount> _inlineDrawChecks =
+    DebugCounterSlot<DebugStepCount>();
+
+/// Runs [action] and returns its result paired with the number of children
+/// of inline elements read inside [action] to tell whether the element draws
+/// something ([HtmlTreeBuilder.captureRunState]). Counted in debug builds
+/// only.
+@visibleForTesting
+(T, int) countInlineDrawChecks<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _inlineDrawChecks.run(counter, action);
+  return (result, counter.count);
+}
 
 /// Runs [action] and returns its result paired with the number of units of
 /// runs' trees (Markdown parts, and block elements at a fold list's level)
@@ -20296,8 +20447,8 @@ final class HtmlTreeBuilder {
   /// Whether the last Markdown leaf fed stands in the tree as one element
   /// that maps to one node with the block's own id and takes nothing from
   /// an HTML budget but for the wrappers around it: the element records the
-  /// block whole, or it holds a paragraph's inline content and the paragraph
-  /// left what is open as it was.
+  /// block whole, or it holds a paragraph's inline content, all of it HTML's,
+  /// and the paragraph left what is open as it was.
   bool get leafStandsWhole => _leafStandsWhole;
   bool _leafStandsWhole = false;
 
@@ -25154,9 +25305,13 @@ final class HtmlTreeBuilder {
       framesetOk: _framesetOk,
       sawAbbrElement: _sawAbbrElement,
       sawImgWithoutSrc: _sawImgWithoutSrc,
+      // The next check for the base reads every element open here but the
+      // containers', once it closes ([isAtRunBase]).
       pendingInline: _holdsPendingInline(
-        _current,
-        atRoot: identical(_current, _stack.first),
+        _runContainers.isEmpty
+            ? _stack.first
+            : _runContainers.last ?? _stack.first,
+        atRoot: _runContainers.isEmpty,
       ),
       offsetDelta: 0,
       lineDelta: 0,
@@ -25936,15 +26091,38 @@ final class HtmlTreeBuilder {
     if (element.children.isEmpty) {
       return _htmlTagFactsOf(element.tagId) & _voidFact != 0;
     }
-    for (final HtmlNode child in element.children) {
-      if (child is HtmlText && !_isAllHtmlWhitespace(child.text)) {
+    // An open element is asked again at each boundary of its run, and gains
+    // children at its end: those before the last one read draw nothing still.
+    // The last can have gained content, and a child put in before it, or the
+    // children taken away, leave another node in its place.
+    final List<HtmlNode> children = element.children;
+    final _ElementFlow? flow = element._flowFacts;
+    final int read = flow?.drawnRead ?? 0;
+    int i =
+        read > 0 &&
+            read <= children.length &&
+            identical(children[read - 1], flow!.drawnLast)
+        ? read - 1
+        : 0;
+    bool draws = false;
+    for (; !draws && i < children.length; i++) {
+      assert(() {
+        _inlineDrawChecks.current?.count++;
         return true;
-      }
-      if (child is HtmlElement && _drawsInline(child)) {
-        return true;
-      }
+      }());
+      final HtmlNode child = children[i];
+      draws = switch (child) {
+        HtmlText() => !_isAllHtmlWhitespace(child.text),
+        HtmlElement() => _drawsInline(child),
+        _ => false,
+      };
     }
-    return false;
+    if (flow != null && i > 0) {
+      flow
+        ..drawnRead = i
+        ..drawnLast = children[i - 1];
+    }
+    return draws;
   }
 
   /// The tag id of the element cmark-gfm writes around [block]
@@ -26441,7 +26619,8 @@ final class HtmlTreeBuilder {
             !element._blockMark!.closedBeforeEnd &&
             _aloneSince(start, element) &&
             !_reconstructsAfterLastMarker() &&
-            !_holdsBlockElement(element));
+            !_holdsBlockElement(element) &&
+            !_holdsForeignElement(element));
     if (trailingNewline) {
       _feedNewline(span.endOffset);
     }
@@ -26933,6 +27112,21 @@ final class HtmlTreeBuilder {
     for (final HtmlNode child in element.children) {
       if (child is HtmlElement &&
           (_isStructuralBlockTag(child.tagId) || _holdsBlockElement(child))) {
+        return true;
+      }
+    }
+    return false;
+  }
+
+  /// Whether [element]'s subtree holds an element of another namespace than
+  /// HTML's. Once the sanitizer unwraps one, the tags in it are read as
+  /// HTML's, and a `summary` or a `figcaption` there ends the paragraph
+  /// around it.
+  static bool _holdsForeignElement(HtmlElement element) {
+    for (final HtmlNode child in element.children) {
+      if (child is HtmlElement &&
+          (child.namespace != HtmlNamespace.html ||
+              _holdsForeignElement(child))) {
         return true;
       }
     }
@@ -28114,12 +28308,18 @@ convertFoldRunTree(
       // Markdown layer is copied first, so its own identity stays as it was.
       if ((builder._foldOriginals?.contains(last) ?? false) ||
           (builder._foldUnits?.contains(last) ?? false)) {
-        last = builder._freshFoldCopy(last, wrap: false);
+        last = builder._standsFor(
+          last,
+          builder._freshFoldCopy(last, wrap: false),
+        );
       }
       blocks[blocks.length - 1] = builder._withRest(last);
     }
   }
   final List<MarkdownBlockNode> frozen = _freezeBlocks(blocks);
+  if (builder._stopped) {
+    builder._recordOmittedHeadings(home, frozen, runSpan.startOffset);
+  }
   final int? sectionFoldStart =
       builder._sectionFoldStart ??
       (builder._stopped && builder._footnoteTouches > 0 ? 0 : null);

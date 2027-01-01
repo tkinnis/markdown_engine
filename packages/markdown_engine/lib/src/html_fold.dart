@@ -16,6 +16,7 @@ import 'html_block_parser.dart';
 import 'list_nesting.dart' show ListAncestry;
 import 'options.dart';
 import 'security.dart' show githubSurfaceFacts;
+import 'unicode.dart' show isHtmlAsciiWhitespace;
 
 /// One run of the document stream: a maximal stretch of blocks of the
 /// Markdown layer between the stream leaving base and returning to it, the
@@ -551,7 +552,6 @@ final class HtmlRunIndex {
   const HtmlRunIndex._(
     this.runs, {
     this.convertsHeadings = false,
-    this.absorbsHeadings = false,
     this.snapshots = HtmlFoldSnapshots.empty,
   });
 
@@ -566,18 +566,11 @@ final class HtmlRunIndex {
   bool get isEmpty => runs.isEmpty;
 
   /// Whether a run converted a heading element of its tree to a
-  /// [HeadingNode], or moved a node before its table, or [absorbsHeadings]:
-  /// no resolution of the Markdown layer gave such a heading its slug in the
-  /// fold layer's order, so the fold layer's heading slugs are recomputed in
-  /// that order.
+  /// [HeadingNode], moved a node before its table, or took a heading into no
+  /// block (`absorbsHeadings` of [HtmlRefold]): no resolution of the Markdown
+  /// layer gave such a heading its slug in the fold layer's order, so the
+  /// fold layer's heading slugs are recomputed in that order.
   final bool convertsHeadings;
-
-  /// Whether a run took a heading into the inline content of an element, as a
-  /// `<summary>` does ([HtmlRunAttachment.absorbedHeadings]), or dropped one
-  /// whose tag it has no place for. A fold reads such a heading from the
-  /// Markdown layer, which does not hold the slug the document gives it, so an
-  /// edit of the document recomputes the slugs.
-  final bool absorbsHeadings;
 
   /// The fold's snapshots at the boundaries inside its runs, which
   /// incremental parsing resumes the fold from.
@@ -593,7 +586,6 @@ final class HtmlRunIndex {
         List<int>.unmodifiable(<int>[path[0] + count, ...path.skip(1)]);
     return HtmlRunIndex._(
       convertsHeadings: convertsHeadings,
-      absorbsHeadings: absorbsHeadings,
       snapshots: _SnapshotStretch.table(<_SnapshotStretch>[
         _SnapshotStretch(
           snapshots,
@@ -1124,6 +1116,13 @@ void _noteRunEnd() {
 /// refold built, from `foldStart` to `previousFoldEnd` in the previous
 /// fold layer and to `foldEnd` in this one; the fold layer outside it is
 /// the previous one, moved past the edit.
+///
+/// `absorbsHeadings` tells whether a run of that range took a heading into
+/// the inline content of an element, as a `<summary>` does
+/// ([HtmlRunAttachment.absorbedHeadings]), left one out of its blocks at a
+/// budget, or dropped one whose tag it has no place for. The fold reads such
+/// a heading from the Markdown layer, which does not hold the slug the
+/// document gives it, so the slugs are recomputed.
 typedef HtmlRefold = ({
   List<MarkdownBlockNode> blocks,
   HtmlRunIndex runIndex,
@@ -1131,6 +1130,7 @@ typedef HtmlRefold = ({
   int previousFoldEnd,
   int foldEnd,
   Map<List<MarkdownBlockNode>, KnownChildEnds>? childEnds,
+  bool absorbsHeadings,
 });
 
 /// Folds [layer], the Markdown layer of a document an edit changed, from
@@ -1500,10 +1500,13 @@ final class HtmlStreamWalk {
 ///   outside `inBody` mode or inside an open `template`);
 /// - the node ends at or before both the settled Markdown boundary and any
 ///   open settle barrier; and
-/// - at least one closed node before that horizon is still held back, so
-///   pending inline content, an adjacent non-unit group merge, or a budget
-///   omission notice on the last node before the barrier never mutates an
-///   already settled node.
+/// - at least one closed node before that horizon that holds more than
+///   white space is still held back, so pending inline content, an adjacent
+///   non-unit group merge, or a budget omission notice on the last node
+///   before the barrier never mutates an already settled node. White space,
+///   as the line feed between two blocks that an open `<code>` keeps, does
+///   not count: what follows can leave it no node, and then the node before
+///   it is the run's last.
 ///
 /// Scan work starts from [alreadySettled], the caller's existing settled
 /// prefix length; when no snapshot state stands at [settled], the count is
@@ -1559,16 +1562,54 @@ int settledFoldCount(
       : (alreadySettled < limit ? alreadySettled : limit);
   final List<MarkdownBlockNode> blocks = fold.blocks;
   int closed = start - run.foldStart;
+  int? held;
   for (int i = start; i < limit; i++) {
     final SourceSpan span = blocks[i].span;
     if (span.endOffset > horizon ||
         (openBarrier != null && span.startOffset >= openBarrier)) {
       break;
     }
+    if (!_holdsWhiteSpaceAlone(blocks[i])) {
+      held = closed;
+    }
     closed++;
   }
-  return run.foldStart + (closed > 0 ? closed - 1 : 0);
+  return run.foldStart + (held ?? start - run.foldStart);
 }
+
+/// Whether [block] is a paragraph, or an HTML block of paragraphs, that holds
+/// white space alone, in whatever inline elements.
+bool _holdsWhiteSpaceAlone(MarkdownBlockNode block) => switch (block) {
+  ParagraphNode() => block.children.every(_isWhiteSpaceAlone),
+  HtmlBlockNode() =>
+    rawPreResolvedHtmlFragment(block)?.blocks.every(_holdsWhiteSpaceAlone) ??
+        false,
+  _ => false,
+};
+
+bool _isWhiteSpaceAlone(MarkdownInlineNode node) => switch (node) {
+  RawHtmlInlineNode() || SoftBreakNode() => true,
+  TextNode(:final String text) || CodeSpanNode(literal: final String text) =>
+    text.codeUnits.every(isHtmlAsciiWhitespace),
+  EmphasisNode(:final List<MarkdownInlineNode> children) ||
+  StrongNode(:final List<MarkdownInlineNode> children) ||
+  StrikethroughNode(:final List<MarkdownInlineNode> children) ||
+  HighlightNode(:final List<MarkdownInlineNode> children) ||
+  SubscriptNode(:final List<MarkdownInlineNode> children) ||
+  SuperscriptNode(:final List<MarkdownInlineNode> children) ||
+  LinkNode(:final List<MarkdownInlineNode> children) ||
+  KbdInlineNode(:final List<MarkdownInlineNode> children) ||
+  AbbrInlineNode(:final List<MarkdownInlineNode> children) ||
+  AnchorInlineNode(
+    :final List<MarkdownInlineNode> children,
+  ) => children.every(_isWhiteSpaceAlone),
+  HardBreakNode() ||
+  ImageNode() ||
+  MathInlineNode() ||
+  FootnoteRefNode() ||
+  PictureInlineNode() ||
+  InlineBreakNode() => false,
+};
 
 /// The ids of the Markdown parts the blocks of a run's range hold: each
 /// leaf block, and each paragraph and heading, at any depth. The set is
@@ -1839,6 +1880,9 @@ final class _HtmlFoldWalk {
   /// Whether a run's conversion bound a heading element of its tree, or moved
   /// a node before its table.
   bool _convertsHeadings = false;
+
+  /// Whether a run the walk mapped took a heading into no block
+  /// (`absorbsHeadings` of [HtmlRefold]).
   bool _absorbsHeadings = false;
 
   /// Whether the walk is currently feeding [FootnoteSectionNode].
@@ -2359,13 +2403,13 @@ final class _HtmlFoldWalk {
           : HtmlRunIndex._(
               List<HtmlFoldRun>.unmodifiable(runs),
               convertsHeadings: previous.convertsHeadings || _convertsHeadings,
-              absorbsHeadings: previous.absorbsHeadings || _absorbsHeadings,
               snapshots: table,
             ),
       foldStart: foldStart,
       previousFoldEnd: previousFoldEnd,
       foldEnd: foldEnd,
       childEnds: _childEnds,
+      absorbsHeadings: _absorbsHeadings,
     );
   }
 
@@ -3051,7 +3095,17 @@ final class _HtmlFoldWalk {
     }
     final Map<int, List<AbsorbedHeading>>? absorbed = absorbedHeadings.isEmpty
         ? null
-        : _absorbedByNode(nodes, absorbedHeadings);
+        : _absorbedByNode(
+            nodes,
+            absorbedHeadings,
+            section: switch (siblings[end - 1]) {
+              final FootnoteSectionNode section => section,
+              _ => null,
+            },
+            sectionNode: sectionPath == null
+                ? nodes.length - 1
+                : nodes.length - 1 - sectionBack,
+          );
     final List<MarkdownBlockNode> out = <MarkdownBlockNode>[];
     for (int i = 0; i < nodes.length; i++) {
       final MarkdownBlockNode node = nodes[i];
@@ -3096,34 +3150,51 @@ final class _HtmlFoldWalk {
 
   /// The headings of [absorbed] below each of [nodes], the nodes of one run,
   /// by its index, in source order: those that start in its span. One that
-  /// starts in none goes with the last node.
+  /// starts in none of those left goes with the last node, and one in a definition of
+  /// [section], the footnote section the run took in, which is drawn after
+  /// the source it was written in, with a node from [sectionNode] on.
   static Map<int, List<AbsorbedHeading>> _absorbedByNode(
     List<MarkdownBlockNode> nodes,
-    List<AbsorbedHeading> absorbed,
-  ) {
+    List<AbsorbedHeading> absorbed, {
+    required FootnoteSectionNode? section,
+    required int sectionNode,
+  }) {
     final Map<int, List<AbsorbedHeading>> out = <int, List<AbsorbedHeading>>{};
-    bool holds(int i, AbsorbedHeading held) {
-      final SourceSpan span = nodes[i].span;
-      return span.startOffset <= held.startOffset &&
-          held.startOffset < span.endOffset;
-    }
+    bool holds(SourceSpan span, AbsorbedHeading held) =>
+        span.startOffset <= held.startOffset &&
+        held.startOffset < span.endOffset;
 
-    // The nodes follow the source, but for those moved before a table, so the
-    // next heading is in the node of the last one or soon after it.
-    int at = 0;
+    // The nodes follow the source, so the next heading is in the node of the
+    // last one or in one after it.
+    int node = 0;
+    int definition = 0;
+    final List<SourceSpan> definitions = <SourceSpan>[
+      if (section != null)
+        for (final FootnoteDefinitionNode node in section.definitions)
+          node.span,
+    ]..sort((SourceSpan a, SourceSpan b) => a.endOffset.compareTo(b.endOffset));
     for (final AbsorbedHeading held
         in List<AbsorbedHeading>.of(absorbed)..sort(
           (AbsorbedHeading a, AbsorbedHeading b) =>
               a.startOffset.compareTo(b.startOffset),
         )) {
-      int tried = 0;
-      while (tried < nodes.length && !holds(at, held)) {
-        at = (at + 1) % nodes.length;
-        tried++;
+      while (definition < definitions.length &&
+          definitions[definition].endOffset <= held.startOffset) {
+        definition++;
       }
-      (out[tried == nodes.length ? nodes.length - 1 : at] ??=
-              <AbsorbedHeading>[])
-          .add(held);
+      final bool inSection =
+          definition < definitions.length &&
+          holds(definitions[definition], held);
+      int at = inSection ? sectionNode : node;
+      while (at < nodes.length && !holds(nodes[at].span, held)) {
+        at++;
+      }
+      if (at == nodes.length) {
+        at--;
+      } else if (!inSection) {
+        node = at;
+      }
+      (out[at] ??= <AbsorbedHeading>[]).add(held);
     }
     return out;
   }
@@ -3273,7 +3344,6 @@ final class _HtmlFoldWalk {
       // later run's node keeps ([_keptChildrenBelow]).
       runIndex: HtmlRunIndex._(
         convertsHeadings: _convertsHeadings,
-        absorbsHeadings: _absorbsHeadings,
         snapshots: _SnapshotStretch.table(_snapshotStretches),
         List<HtmlFoldRun>.unmodifiable(<HtmlFoldRun>[
           for (final HtmlFoldRun? run in runs) ?run,
