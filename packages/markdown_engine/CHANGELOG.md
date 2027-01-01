@@ -14,6 +14,7 @@ Lockstep patch release aligned with `markdown_engine_flutter` 0.3.1. The public 
 - **One Block Id for Each Block After an Edit**: Under `resolveHtml`, an edit inside HTML, or of a document with footnotes, no longer gives two blocks of a document the same `blockId`. A debug build could stop on an assertion at the next edit ([#12](https://github.com/tkinnis/markdown_engine/issues/12)).
 - **Block Ids in Definition Lists and Table Cells**: An edit in a definition list, or in a table whose cells hold blocks, keeps the `blockId` of the blocks inside it, as in a quote or a list. Every block of the definitions took a new id at each edit.
 - **Spans at the End of a Document With No Final Line End**: Under `resolveHtml`, a block that holds an HTML element left open at the end of the text ends at the end of the text, as `0..4` for `<p>a`. Its `SourceSpan.endOffset`, and that of blocks inside it or of a definition list round it, was one past the text, so cutting the source by it threw a `RangeError`. The HTML output is unchanged ([#17](https://github.com/tkinnis/markdown_engine/issues/17)).
+- **Definitions That Start With an HTML Tag**: Under `resolveHtml`, a definition that starts with an HTML tag is read as HTML whatever else the document holds, as a list item and a quote are, so an element it leaves open goes on after the list. `MarkdownEngine.parse` read it so only where the document held another HTML block, and a `StreamingMarkdownController` read it so until `finish()` ([#18](https://github.com/tkinnis/markdown_engine/issues/18)).
 
 ## 0.3.0
 

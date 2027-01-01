@@ -3250,7 +3250,8 @@ final class _BlockEngine {
   /// block at any depth. Never set without `resolveHtml`.
   bool _builtHtmlBlock = false;
 
-  /// Whether any top-level block of the last build holds an HTML block.
+  /// Whether any top-level block of the last build, or a definition of one,
+  /// holds an HTML block.
   bool _anyHoldsHtmlBlock = false;
 
   /// The block [_stackListAncestry] last found GitHub's list nesting marks.
@@ -7391,9 +7392,10 @@ final class _BlockEngine {
     }
   }
 
-  /// Marks every block of [transformed] that is not one of [built] as
-  /// holding an HTML block: a block the top-level passes made may hold a
-  /// marked block's HTML.
+  /// Marks the blocks of [transformed] that are not among [built] and hold an
+  /// HTML block: a definition list one of whose bodies holds one, and any
+  /// other block the top-level passes made, which may hold a marked block's
+  /// HTML.
   void _markTransformedHoldsHtmlBlock(
     List<RawBlock> built,
     List<RawBlock> transformed,
@@ -7401,7 +7403,13 @@ final class _BlockEngine {
     final Set<RawBlock> kept = Set<RawBlock>.identity()..addAll(built);
     for (int i = 0; i < transformed.length; i++) {
       final RawBlock block = transformed[i];
-      if (!kept.contains(block)) {
+      if (!kept.contains(block) &&
+          (block is! RawDefinitionList ||
+              block.groups.any(
+                (RawDefGroup group) => group.definitions.any(
+                  (List<RawBlock> body) => body.any(rawBlockHoldsHtmlBlock),
+                ),
+              ))) {
         _rawHoldsHtmlBlock[block] = true;
       }
     }
@@ -8036,6 +8044,9 @@ final class _BlockEngine {
     }
     _bodyRefusedOffset = sub.omittedFromOffset;
     _bodyRefusedLine = sub.omittedFromLine;
+    if (options.resolveHtml && sub.blocks.any(rawBlockHoldsHtmlBlock)) {
+      _anyHoldsHtmlBlock = true;
+    }
     if (sub.blocks.isEmpty) {
       final int at = baseOffset + start;
       return <RawBlock>[

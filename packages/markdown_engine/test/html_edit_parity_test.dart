@@ -216,6 +216,26 @@ MarkdownDocument _expectEdits(
   return document;
 }
 
+/// [source] streamed one character at a time, each published document
+/// compared with a full parse of the text so far.
+void _expectStreamed(String source, MarkdownOptions options, {String? reason}) {
+  final StreamingMarkdownController controller = StreamingMarkdownController(
+    options: options,
+  );
+  for (int end = 1; end <= source.length; end++) {
+    controller.append(source[end - 1]);
+    final MarkdownDocument streamed = controller.document;
+    final MarkdownDocument full = _engine.parse(
+      source.substring(0, end),
+      options: options,
+    );
+    final String at = '${reason ?? ''} ${Uri.encodeFull(source)} to $end';
+    expect(streamed.toHtml(), full.toHtml(), reason: at);
+    expect(_outline(streamed.blocks), _outline(full.blocks), reason: at);
+  }
+  controller.dispose();
+}
+
 const List<String> _tags = <String>[
   '<ul>',
   '</ul>',
@@ -693,6 +713,44 @@ void main() {
         _idsOf(edited.blocks),
         _idsOf(_engine.parse(source, options: _options()).blocks),
       );
+    });
+  });
+
+  group('A definition that starts with an HTML tag is read as HTML', () {
+    // Mutation: in `_parseDefinitionBody`, leave `_anyHoldsHtmlBlock` as it
+    // is.
+    for (final String source in <String>[
+      'term\n: <b>',
+      'term\n: <p>x\n\nnext',
+      'term\n: <div>x</div>\n\nnext',
+      'term\n: a\n\n    - <b>x\n\nnext',
+    ]) {
+      final String name = Uri.encodeFull(source);
+      test('as it is streamed, $name', () {
+        _expectStreamed(source, _options());
+      });
+    }
+
+    // Mutation: the one above.
+    test('as it is edited', () {
+      _expectEdits('><t>\n\nt\n: <p>', <_Edit>[
+        _edit(13, 0, 'a'),
+        _edit(14, 0, '\n\nb'),
+      ], _options());
+    });
+
+    // Mutation: the one above.
+    test('whatever else the document holds', () {
+      String listOf(String source) {
+        final String html = _engine.parse(source, options: _options()).toHtml();
+        return html.substring(
+          html.indexOf('<dl>'),
+          html.indexOf('</dl>') + '</dl>'.length,
+        );
+      }
+
+      const String list = 'term\n: <p>x\n\nnext';
+      expect(listOf(list), listOf('<div>y</div>\n\n$list'));
     });
   });
 
