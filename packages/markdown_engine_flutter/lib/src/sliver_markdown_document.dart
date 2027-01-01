@@ -4126,7 +4126,7 @@ final class _RenderMarkdownSliverList extends RenderSliverList {
   bool _restCheckScheduled = false;
 
   /// Whether the next layout moves the rows to where the heights above them
-  /// put them.
+  /// put them, or, when it cannot, asks again once it has finished.
   bool _settlesEstimate = false;
 
   /// The position whose rest is awaited.
@@ -4173,18 +4173,17 @@ final class _RenderMarkdownSliverList extends RenderSliverList {
   }
 
   /// Corrects the scroll offset, and the rows with it, to what the heights
-  /// above the first child make it, when [_settleAtRest] asked for it and the
-  /// view has not moved since; returns whether it did.
+  /// above the first child make it, when [_settleAtRest] asked for it, the
+  /// view has not moved since and a height is measured, which none is when
+  /// the width has changed; returns whether it did.
   bool _settleEstimate() {
-    if (!_settlesEstimate) {
+    if (!_settlesEstimate ||
+        constraints.scrollOffset != _laidOutAt ||
+        _extentCache.mean <= 0.0 ||
+        (_position?.isScrollingNotifier.value ?? true)) {
       return false;
     }
     _settlesEstimate = false;
-    if (constraints.scrollOffset != _laidOutAt ||
-        (_position?.isScrollingNotifier.value ?? true)) {
-      _settleAtRest();
-      return false;
-    }
     if (!_isEstimateOff) {
       return false;
     }
@@ -4308,7 +4307,8 @@ final class _RenderMarkdownSliverList extends RenderSliverList {
     _laidOutAt = constraints.scrollOffset;
     // Selection reads where kept rows are in this same frame.
     _placeKeptRows();
-    if (scrolled) {
+    if (scrolled || _settlesEstimate) {
+      _settlesEstimate = false;
       _settleAtRest();
     }
   }

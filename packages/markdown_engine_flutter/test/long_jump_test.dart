@@ -263,7 +263,12 @@ void main() {
             view.built,
             lessThanOrEqualTo(_View.fits(_viewport + 2 * view.cache, last) + 2),
           );
-          expect(view.tops().keys.reduce(math.max), greaterThanOrEqualTo(998));
+          final int lowest = view.tops().keys.reduce(math.max);
+          expect(lowest, greaterThanOrEqualTo(998));
+          expect(
+            view.tops()[lowest]! + last,
+            greaterThanOrEqualTo(_viewport - _gap - 0.01),
+          );
           view.expectCovered();
         });
       }
@@ -276,6 +281,7 @@ void main() {
         await view.jumpToEnd();
         // Drops the heights, those of the high first blocks too.
         await view.show(width: 700);
+        await tester.pumpAndSettle();
         await view.jumpTo(300 + view.cache);
         expect(view.tops()[0], isNull);
         await view.jumpTo(0);
@@ -292,6 +298,7 @@ void main() {
         await view.show();
         await view.jumpToEnd();
         await view.show(width: 700);
+        await tester.pumpAndSettle();
         await view.jumpTo(150 + view.cache);
         expect(view.scroll.offset, 150 + view.cache);
         view.expectCovered();
@@ -359,6 +366,18 @@ void main() {
 
       // Mutation: place a row by the mean above the laid-out rows too, and
       // not by what the rows there are taken to be.
+      testWidgets('a jump back over unmeasured blocks counts them as the jump '
+          'over them did', (WidgetTester tester) async {
+        final _View view = _View(tester, _leaping, cacheExtent: cacheExtent);
+        await view.show();
+        await view.jumpToEnd();
+        // Before the estimate is settled: 32 px a block, and about 250 blocks.
+        await view.jumpTo(view.scroll.offset - 8000);
+        expect(view.tops().keys.reduce(math.min), inInclusiveRange(700, 760));
+      });
+
+      // Mutations: lay the region out in two passes; leave the rows of the
+      // last place in the list.
       testWidgets('300 jumps leave the offset as asked, in one pass each', (
         WidgetTester tester,
       ) async {
@@ -414,6 +433,22 @@ void main() {
         view.scroll.offset,
         moreOrLessEquals(view.scroll.position.maxScrollExtent, epsilon: 0.01),
       );
+    });
+
+    // Mutation: settle the estimate in a layout that has no measured height.
+    testWidgets('a width that changes in the frame of the correction puts it '
+        'off until heights are measured', (WidgetTester tester) async {
+      final _View view = _View(tester, _leaping);
+      await view.show();
+      await view.jumpToEnd();
+      final double jumpedTo = view.scroll.offset;
+      await view.show(width: 700);
+      expect(view.scroll.offset, jumpedTo);
+      final Map<int, double> before = view.tops();
+      await tester.pumpAndSettle();
+      expect(debugSliverCorrections, 1);
+      expect(_View.moved(before, view.tops()), moreOrLessEquals(0));
+      expect(view.scroll.offset, greaterThan(300 * 1000));
     });
 
     // Mutation: leave out the check, in the layout that would correct the
@@ -498,6 +533,7 @@ void main() {
       await view.walkToEnd();
       await view.jumpTo(view.scroll.offset * 0.7);
       final Map<int, double> before = view.tops();
+      await view.show(text: edited(view, 3));
       await view.show(text: '${edited(view, 3)}\n\n```\nblock 200\n```');
       expect(_View.moved(before, view.tops()), 0);
       debugResetSliverLayoutCounters();
@@ -506,6 +542,8 @@ void main() {
         final double step = math.min(100, view.scroll.offset);
         await view.jumpTo(view.scroll.offset - step);
         expect(_View.moved(before, view.tops()), moreOrLessEquals(step));
+        // At rest, when an estimate that is off is settled.
+        await tester.pump();
       }
       expect(debugSliverCorrections, 0);
     });
@@ -571,6 +609,12 @@ void main() {
       'are measured, not estimated', (WidgetTester tester) async {
     final ScrollController scroll = ScrollController();
     addTearDown(scroll.dispose);
+    final MarkdownBuilderDelegates delegates = MarkdownBuilderDelegates(
+      codeBlockBuilder: (BuildContext context, CodeBlockNode node) {
+        final int block = int.parse(node.literal.trim().split(' ').last);
+        return SizedBox(height: block < 20 ? 60 : 300);
+      },
+    );
     Future<void> show(int count) => tester.pumpWidget(
       MaterialApp(
         home: CustomScrollView(
@@ -581,14 +625,7 @@ void main() {
                 <String>[for (int i = 0; i < count; i++) '```\nblock $i\n```']
                     .join('\n\n'),
               ),
-              delegates: MarkdownBuilderDelegates(
-                codeBlockBuilder: (BuildContext context, CodeBlockNode node) {
-                  final int block = int.parse(
-                    node.literal.trim().split(' ').last,
-                  );
-                  return SizedBox(height: block < 20 ? 60 : 300);
-                },
-              ),
+              delegates: delegates,
             ),
             const SliverToBoxAdapter(child: SizedBox(height: 3000)),
           ],
@@ -911,10 +948,9 @@ void main() {
         'offset is settled at rest', (WidgetTester tester) async {
       final _View view = _View(tester, _leaping);
       await view.show(text: sourceOf());
-      const MarkdownReadingPlace place = MarkdownReadingPlace(
-        blockIndex: 880,
-        offsetFraction: 0.25,
-      );
+      // The document ends before this block is at the top of the view, where
+      // another block is then, so only the jump tells that it is the place.
+      const MarkdownReadingPlace place = MarkdownReadingPlace(blockIndex: 1098);
       unawaited(view.controller.jumpToPlace(place, duration: Duration.zero));
       double? jumpedTo;
       for (int i = 0; i < 20; i++) {
@@ -932,9 +968,8 @@ void main() {
       // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
       view.scroll.position.notifyListeners();
       await tester.pump();
-      expect(view.controller.readingPlace, same(reached));
-      expect(view.controller.readingPlace.blockIndex, 880);
-      expect(view.controller.readingPlace.offsetFraction, 0.25);
+      expect(reached.blockIndex, 1098);
+      expect(view.controller.readingPlace, reached);
     });
   });
 }
