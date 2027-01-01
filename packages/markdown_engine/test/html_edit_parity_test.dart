@@ -1015,6 +1015,17 @@ void main() {
     });
   });
 
+  // Mutation: in `_spanForLiteralRange`, read the line of an empty block from
+  // where it starts alone.
+  test('An empty block at the end of a quote is on its last line', () {
+    final MarkdownDocument edited = _expectEdits('<b>*\n>a<h2>\n', <_Edit>[
+      _edit(12, 0, '#'),
+    ], _options(blockDepth: 2, inlineDepth: 1));
+    final MarkdownBlockNode quote = edited.blocks[1];
+    expect(quote.span.endLine, 2);
+    expect(childBlockListsOf(quote).single.last.span.endLine, 2);
+  });
+
   // Mutation: in `_isBlock`, answer `identical(a, b)`.
   group('A container an edit moves ends where it did', () {
     for (final (String source, _Edit edit) in <(String, _Edit)>[
@@ -1044,9 +1055,6 @@ void main() {
     _expectEdits('[^1]:n<figure>a<l>\n\n[^1]<details>', <_Edit>[
       _edit(33, 0, '<a>'),
     ], _options());
-    _expectEdits('<b>*\n>a<h2>\n', <_Edit>[
-      _edit(12, 0, '#'),
-    ], _options(blockDepth: 2, inlineDepth: 1));
   });
 
   // Mutation: in `_definitionsAfter`, read from the end of the last block.
