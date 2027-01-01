@@ -4139,9 +4139,9 @@ final class _HtmlAstBuilder {
   /// heading binding paths.
   Map<Object, HtmlElement>? _headingElementByIdentity;
 
-  /// In a fold conversion, the Markdown headings that stand inside an element
-  /// whose content converts to inlines, in the conversion's order, and those a
-  /// budget left out after them.
+  /// In a fold conversion, the Markdown headings it makes no heading of
+  /// ([_absorbHeadings]), in the conversion's order, and those left out where a
+  /// budget stopped it after them.
   final List<AbsorbedHeading> _absorbedHeadings = <AbsorbedHeading>[];
 
   /// Whether such a heading element was met, Markdown's or HTML's:
@@ -4149,11 +4149,12 @@ final class _HtmlAstBuilder {
   /// where the document the run makes may hold no heading for it.
   bool _absorbsHeadings = false;
 
-  /// Records the heading elements inside [element], whose content converts to
-  /// inlines, in a fold conversion. A heading with a tree of its own is
-  /// written from that, without an anchor.
-  void _absorbHeadings(HtmlElement element) {
-    if (_fold && _recordHeadings(element.children, null)) {
+  /// Records the heading elements of [nodes] in a fold conversion that makes no
+  /// heading of them: content that converts to inlines, or that a budget for
+  /// list items, table rows or table columns leaves out. A heading with a tree
+  /// of its own is written from that, without an anchor.
+  void _absorbHeadings(List<HtmlNode> nodes) {
+    if (_fold && _recordHeadings(nodes, null)) {
       // A memo does not replay the record, so the unit converts again.
       _unitHasHeadings = true;
       _stretchHeadings = true;
@@ -9207,7 +9208,7 @@ final class _HtmlAstBuilder {
     }
 
     if (tag == 'pre') {
-      _absorbHeadings(elem);
+      _absorbHeadings(elem.children);
       // Under resolveHtml the sanitizer has dropped `class` while retaining
       // `lang`, so `_extractPreLanguage` reads `<pre lang="...">` there and
       // `language-`/`lang-` classes before `lang` when `resolveHtml` is false.
@@ -9723,7 +9724,7 @@ final class _HtmlAstBuilder {
         _beginInlines(span);
         summaryInlines = _buildNormalizedInlines(child.children);
         _endInlines();
-        _absorbHeadings(child);
+        _absorbHeadings(child.children);
       } else if (foundSummary) {
         afterSummary.add(child);
       } else {
@@ -9807,7 +9808,7 @@ final class _HtmlAstBuilder {
       _beginInlines(span);
       captionInlines = _buildNormalizedInlines(captionElement.children);
       _endInlines();
-      _absorbHeadings(captionElement);
+      _absorbHeadings(captionElement.children);
     }
     final List<MarkdownBlockNode> blocksAfter = afterCaption.isEmpty
         ? emptyFrozenBlockList
@@ -9856,6 +9857,7 @@ final class _HtmlAstBuilder {
       _capsItems = true;
       // The item is past the fragment's cap: its one-item list keeps the
       // count with no item, and the item's content is not converted.
+      _absorbHeadings(elem.children);
       if (!_admitBlock()) {
         return null;
       }
@@ -10249,6 +10251,12 @@ final class _HtmlAstBuilder {
         // counted and not converted, nor is the bare content attached to it.
         omittedItemCount = pendingItems.length - p;
         _capsItems = true;
+        for (final _PendingListItem omitted in pendingItems.skip(p)) {
+          _absorbHeadings(omitted.elem.children);
+          _absorbHeadings(<HtmlNode>[
+            for (final _BareListNode bare in omitted.attachedBare) bare.node,
+          ]);
+        }
         break;
       }
       if (_stopped) {
@@ -10597,7 +10605,7 @@ final class _HtmlAstBuilder {
               holder: termGroupSpan,
             );
             _endInlines();
-            _absorbHeadings(child);
+            _absorbHeadings(child.children);
             continue;
           }
           if (childTag == 'dd') {
@@ -10910,6 +10918,7 @@ final class _HtmlAstBuilder {
             }
           } else if (trWouldProduceRow(child)) {
             omittedRowCount++;
+            _absorbHeadings(child.children);
           }
         } else if (_nameOf(child) == 'th' || _nameOf(child) == 'td') {
           if (totalRows < maxRows) {
@@ -11065,6 +11074,8 @@ final class _HtmlAstBuilder {
             converted.blocks.isNotEmpty) {
           cell.converted = converted;
         }
+      } else {
+        _absorbHeadings(cell.element.children);
       }
     }
     final List<List<MarkdownBlockNode>> frozenCaptions = captions.isEmpty

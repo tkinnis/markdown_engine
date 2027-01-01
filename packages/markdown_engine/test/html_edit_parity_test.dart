@@ -18,7 +18,8 @@ import 'package:markdown_engine/src/html_block_parser.dart'
         countInlineDrawChecks,
         foldFeedInlinesOfHolder,
         foldSplitGroupAt;
-import 'package:markdown_engine/src/html_fold.dart' show countBlockIdReads;
+import 'package:markdown_engine/src/html_fold.dart'
+    show countAbsorbedNodeReads, countBlockIdReads;
 import 'package:test/test.dart';
 
 import 'support/html_tree_dump.dart';
@@ -37,6 +38,8 @@ MarkdownOptions _options({
   int blocks = MarkdownBudgets.defaultMaxHtmlBlocks,
   int inlines = MarkdownBudgets.defaultMaxHtmlInlines,
   int listItems = MarkdownBudgets.defaultMaxHtmlListItems,
+  int tableRows = MarkdownBudgets.defaultMaxHtmlTableRows,
+  int tableColumns = MarkdownBudgets.defaultMaxHtmlTableColumns,
   MarkdownHtmlTagSet tagSet = MarkdownHtmlTagSet.github,
 }) => MarkdownOptions(
   resolveHtml: true,
@@ -48,6 +51,8 @@ MarkdownOptions _options({
     maxHtmlBlocks: blocks,
     maxHtmlInlines: inlines,
     maxHtmlListItems: listItems,
+    maxHtmlTableRows: tableRows,
+    maxHtmlTableColumns: tableColumns,
   ),
 );
 
@@ -1478,6 +1483,97 @@ void main() {
       });
     }
 
+    // Mutation: where each budget leaves content out, leave out
+    // `_absorbHeadings`: in `_appendList` for an item and for the content after
+    // it, in `_convertStandaloneListItem`, and in `_convertTable` for a row and
+    // for a cell past the last column.
+    for (final (String name, String source, MarkdownOptions options)
+        in <(String, String, MarkdownOptions)>[
+          (
+            'an item past maxHtmlListItems',
+            '<ul><li>x</li><li>\n\n# a\n\n</li></ul>',
+            _options(listItems: 1),
+          ),
+          (
+            'content after an item past maxHtmlListItems',
+            '<ul><li>x</li><li>y</li>\n\n# a\n\n</ul>',
+            _options(listItems: 1),
+          ),
+          (
+            'an item past maxHtmlListItems in no list',
+            '<li>x</li><li>\n\n# a\n\n</li>',
+            _options(listItems: 1),
+          ),
+          (
+            'a row past maxHtmlTableRows',
+            '<table><tr><td>x</td></tr><tr><td>\n\n# a\n\n</td></tr></table>',
+            _options(tableRows: 1),
+          ),
+          (
+            'a row of a section past maxHtmlTableRows',
+            '<table><tr><td>x</td></tr><tfoot><tr><td>\n\n# a\n\n'
+                '</td></tr></tfoot></table>',
+            _options(tableRows: 1),
+          ),
+          (
+            'a cell past maxHtmlTableColumns',
+            '<table><tr><td>x</td><td>\n\n# a\n\n</td></tr></table>',
+            _options(tableColumns: 1),
+          ),
+          (
+            'a cell past the default columns',
+            '<table><tr>'
+                '${'<td>x</td>' * MarkdownBudgets.defaultMaxHtmlTableColumns}'
+                '<td>\n\n# a\n\n</td></tr></table>',
+            _options(),
+          ),
+        ]) {
+      test('the heading in $name is numbered', () {
+        const String heading = '# a\n\n';
+        final String text = 'z\n\n$source\n\nend';
+        final MarkdownDocument inserted = _expectEdits(text, <_Edit>[
+          _edit(0, 0, heading),
+        ], options);
+        expect(inserted.toHtml(), contains('id="user-content-a-1"'));
+        final MarkdownDocument deleted = _expectEdits('$heading$text', <_Edit>[
+          _edit(0, heading.length, ''),
+        ], options);
+        expect(deleted.toHtml(), isNot(contains('id="user-content-a-1"')));
+        _expectStreamed('$heading$text', options, size: 7);
+      });
+    }
+
+    // Mutation: in `_SpansByOffset.firstHolding`, leave a block whose span
+    // ends before the offset among those taken up, and go on to the next.
+    test('the headings past it are placed in time linear in the run', () {
+      for (final String Function(int) source in <String Function(int)>[
+        (int n) => '<b>\n\n${'# same\n\n' * n}',
+        (int n) => '<b>\n\n${'# same\n\npara *x* `c`\n\n' * n}',
+        // The paragraphs go before the table, which the budget leaves out.
+        (int n) =>
+            '<b>\n\n<table>\n\nx\n\n<tr><td>\n\n${'# same\n\n' * n}</td></tr>\n\n'
+            '${'y\n\n' * n}</table>',
+      ]) {
+        int read(int n) => countAbsorbedNodeReads(
+          () => _engine.parse(source(n), options: _options(inlines: n ~/ 2)),
+        ).$2;
+
+        final int few = read(100);
+        expect(few, greaterThan(0));
+        expect(read(400), lessThan(5 * few));
+      }
+    });
+
+    // Mutation: in `_SpansByOffset`, leave the blocks in the order they stand.
+    test('a heading in a table stays in it after text put before it', () {
+      _expectEdits(
+        'z\n\n<table><tr><td><details><summary>\n\n# a\n\n</summary></details>'
+        '</td></tr>\n\nb\n\n</table>\n\n# a\n\nend',
+        <_Edit>[_edit(0, 0, '# a\n\n')],
+        _options(),
+      );
+    });
+
     // Mutation: in `convertFoldRunTree`, leave out `_standsFor` round the copy
     // of the last block.
     test('a split heading keeps its anchor', () {
@@ -1766,6 +1862,8 @@ void main() {
       _options(blocks: 3),
       _options(inlines: 2),
       _options(listItems: 1),
+      _options(tableRows: 1),
+      _options(tableColumns: 1),
     ];
 
     /// A document of a few units, the first a tag or a block.

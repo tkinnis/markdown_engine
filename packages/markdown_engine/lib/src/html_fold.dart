@@ -4,6 +4,7 @@
 /// the parse form cmark-gfm writes for those blocks.
 library;
 
+import 'dart:collection';
 import 'dart:typed_data';
 
 import 'package:meta/meta.dart';
@@ -950,6 +951,9 @@ final DebugCounterSlot<DebugStepCount> _foldSnapshotsTaken =
 final DebugCounterSlot<DebugStepCount> _runNodeBindings =
     DebugCounterSlot<DebugStepCount>();
 
+final DebugCounterSlot<DebugStepCount> _absorbedNodeReads =
+    DebugCounterSlot<DebugStepCount>();
+
 final DebugCounterSlot<DebugStepCount> _foldRunsBegun =
     DebugCounterSlot<DebugStepCount>();
 
@@ -1008,6 +1012,17 @@ void _noteRunEnd() {
 (T, int) countRunNodeBindings<T>(T Function() action) {
   final DebugStepCount counter = DebugStepCount();
   final T result = _runNodeBindings.run(counter, action);
+  return (result, counter.count);
+}
+
+/// Runs [action] and returns its result paired with the number of nodes the
+/// folds inside [action] read to place the headings their runs hold outside
+/// their blocks ([HtmlRunAttachment.absorbedHeadings]), a node read again for
+/// another heading counted again. Counted in debug builds only.
+@visibleForTesting
+(T, int) countAbsorbedNodeReads<T>(T Function() action) {
+  final DebugStepCount counter = DebugStepCount();
+  final T result = _absorbedNodeReads.run(counter, action);
   return (result, counter.count);
 }
 
@@ -3149,10 +3164,11 @@ final class _HtmlFoldWalk {
   }
 
   /// The headings of [absorbed] below each of [nodes], the nodes of one run,
-  /// by its index, in source order: those that start in its span. One that
-  /// starts in none of those left goes with the last node, and one in a definition of
-  /// [section], the footnote section the run took in, which is drawn after
-  /// the source it was written in, with a node from [sectionNode] on.
+  /// by its index, in source order: those that start in its span, the first
+  /// node's where spans overlap. One that starts in no span goes with the last
+  /// node, and one in a definition of [section], the footnote section the run
+  /// took in, which is drawn after the source it was written in, with a node
+  /// from [sectionNode] on.
   static Map<int, List<AbsorbedHeading>> _absorbedByNode(
     List<MarkdownBlockNode> nodes,
     List<AbsorbedHeading> absorbed, {
@@ -3160,40 +3176,22 @@ final class _HtmlFoldWalk {
     required int sectionNode,
   }) {
     final Map<int, List<AbsorbedHeading>> out = <int, List<AbsorbedHeading>>{};
-    bool holds(SourceSpan span, AbsorbedHeading held) =>
-        span.startOffset <= held.startOffset &&
-        held.startOffset < span.endOffset;
-
-    // The nodes follow the source, so the next heading is in the node of the
-    // last one or in one after it.
-    int node = 0;
-    int definition = 0;
-    final List<SourceSpan> definitions = <SourceSpan>[
-      if (section != null)
-        for (final FootnoteDefinitionNode node in section.definitions)
-          node.span,
-    ]..sort((SourceSpan a, SourceSpan b) => a.endOffset.compareTo(b.endOffset));
+    final _SpansByOffset inRun = _SpansByOffset(nodes, 0);
+    late final _SpansByOffset fromSection = _SpansByOffset(nodes, sectionNode);
+    final _SpansByOffset definitions = _SpansByOffset(
+      section?.definitions ?? const <FootnoteDefinitionNode>[],
+      0,
+    );
     for (final AbsorbedHeading held
         in List<AbsorbedHeading>.of(absorbed)..sort(
           (AbsorbedHeading a, AbsorbedHeading b) =>
               a.startOffset.compareTo(b.startOffset),
         )) {
-      while (definition < definitions.length &&
-          definitions[definition].endOffset <= held.startOffset) {
-        definition++;
-      }
-      final bool inSection =
-          definition < definitions.length &&
-          holds(definitions[definition], held);
-      int at = inSection ? sectionNode : node;
-      while (at < nodes.length && !holds(nodes[at].span, held)) {
-        at++;
-      }
-      if (at == nodes.length) {
-        at--;
-      } else if (!inSection) {
-        node = at;
-      }
+      final int offset = held.startOffset;
+      final _SpansByOffset holders = definitions.firstHolding(offset) == null
+          ? inRun
+          : fromSection;
+      final int at = holders.firstHolding(offset) ?? nodes.length - 1;
       (out[at] ??= <AbsorbedHeading>[]).add(held);
     }
     return out;
@@ -3528,5 +3526,53 @@ final class _HtmlFoldWalk {
       }
     }
     return false;
+  }
+}
+
+/// The blocks of a list whose spans hold an offset, asked for offsets that only
+/// grow. The blocks need not stand in source order, as content a table puts
+/// before itself does not: each is taken up once, where its span starts, and
+/// dropped once, where it ends.
+final class _SpansByOffset {
+  _SpansByOffset(this._blocks, int from)
+    : _byStart = <int>[for (int i = from; i < _blocks.length; i++) i]
+        ..sort(
+          (int a, int b) => _blocks[a].span.startOffset.compareTo(
+            _blocks[b].span.startOffset,
+          ),
+        );
+
+  final List<MarkdownBlockNode> _blocks;
+
+  /// The indexes of the blocks in the order their spans start, those before
+  /// [_next] taken up.
+  final List<int> _byStart;
+  int _next = 0;
+
+  /// The indexes of the blocks taken up and not dropped.
+  final SplayTreeSet<int> _begun = SplayTreeSet<int>();
+
+  /// The index of the first block whose span holds [offset], or `null`.
+  int? firstHolding(int offset) {
+    while (_next < _byStart.length &&
+        _spanAt(_byStart[_next]).startOffset <= offset) {
+      _begun.add(_byStart[_next++]);
+    }
+    while (_begun.isNotEmpty) {
+      final int first = _begun.first;
+      if (offset < _spanAt(first).endOffset) {
+        return first;
+      }
+      _begun.remove(first);
+    }
+    return null;
+  }
+
+  SourceSpan _spanAt(int index) {
+    assert(() {
+      _absorbedNodeReads.current?.count++;
+      return true;
+    }());
+    return _blocks[index].span;
   }
 }
