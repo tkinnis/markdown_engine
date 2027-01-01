@@ -791,14 +791,18 @@ void main() {
       expect(place.nestedBlockId, heading.blockId);
       expect(place.itemId, item.blockId);
       expect(place.itemIndex, 250);
-      final double at = h.scroll.position.pixels;
       h.scroll.jumpTo(0);
       await tester.pump();
       await tester.pump();
       final Future<bool> back = h.controller.jumpToPlace(place);
       await tester.pumpAndSettle();
       expect(await back, isTrue);
-      expect(h.scroll.position.pixels, closeTo(at, 1.0));
+      // The offset rests on the heights estimated above the heading, so each
+      // jump is held to where the heading is now.
+      expect(
+        h.scroll.position.pixels,
+        closeTo(_topOf(tester, 'Deep heading'), 1.0),
+      );
       expect(h.controller.readingPlace.nestedBlockId, heading.blockId);
     });
 
@@ -829,7 +833,11 @@ void main() {
       expect(h.controller.readingPlace.itemId, para.blockId);
       expect(h.controller.readingPlace.itemIndex, 30);
       expect(h.controller.readingPlace.nestedBlockId, isNull);
-      final double at = h.scroll.position.pixels;
+
+      /// Where the paragraph is on the screen: the scroll offset rests on the
+      /// heights estimated above it.
+      double at() => _topOf(tester, 'para 30') - h.scroll.position.pixels;
+      final double landed = at();
       h.scroll.jumpTo(0);
       await tester.pump();
       await tester.pump();
@@ -844,7 +852,7 @@ void main() {
       );
       await tester.pumpAndSettle();
       expect(await back, isTrue);
-      expect(h.scroll.position.pixels, closeTo(at, 1.0));
+      expect(at(), closeTo(landed, 1.0));
       expect(h.controller.readingPlace.itemId, para.blockId);
       expect(h.controller.readingPlace.nestedBlockId, isNull);
     });

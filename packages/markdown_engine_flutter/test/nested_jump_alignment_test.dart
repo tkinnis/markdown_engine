@@ -212,6 +212,12 @@ RenderBox _anchorBox(WidgetTester tester, String blockId) => tester
 double _boxTop(RenderBox box) =>
     RenderAbstractViewport.of(box).getOffsetToReveal(box, 0.0).offset;
 
+/// Top of the nested block [blockId] on the screen. Two jumps to one block
+/// that lay out different rows on the way give it different scroll offsets,
+/// as those rest on the heights estimated above it, and the same top here.
+double _screenTop(WidgetTester tester, String blockId) =>
+    _anchorBox(tester, blockId).localToGlobal(Offset.zero).dy;
+
 double _clamped(ScrollController scroll, double offset) => offset.clamp(
   scroll.position.minScrollExtent,
   scroll.position.maxScrollExtent,
@@ -532,11 +538,11 @@ void main() {
     expect(place.itemIndex, 40);
     expect(place.itemId, list.items[40].blockId);
     expect(place.nestedBlockId, h.id);
-    final double landed = scroll.offset;
+    final double landed = _screenTop(tester, h.id);
     scroll.jumpTo(0.0);
     await tester.pumpAndSettle();
     await _jumpTo(tester, controller.jumpToPlace(place));
-    expect(scroll.offset, closeTo(landed, 0.5));
+    expect(_screenTop(tester, h.id), closeTo(landed, 0.5));
     expect(controller.readingPlace, place);
     // Mutation that fails this test: taking the approach fraction from the
     // list's span instead of the item's, which mounts the wrong item.
@@ -569,22 +575,25 @@ void main() {
             tester,
             controller.scrollToLine(item.line, revealCollapsed: true),
           );
-          final double byLine = scroll.offset;
+          final String target = path.last.blockId;
+          final double byLine = _screenTop(tester, target);
+          if (item.slug == 'quote-heading') {
+            expect(
+              scroll.offset,
+              closeTo(_boxTop(_anchorBox(tester, target)), 0.5),
+            );
+          }
           scroll.jumpTo(0.0);
           await tester.pumpAndSettle();
           await _jumpTo(
             tester,
             controller.scrollToAnchor(item.slug, revealCollapsed: true),
           );
-          final double bySlug = scroll.offset;
+          final double bySlug = _screenTop(tester, target);
           if (item.slug == 'quote-heading') {
             // The `<a id>` above the heading takes the slug (first match
             // wins); the line reaches the heading itself.
-            expect(bySlug, lessThan(byLine - 100.0), reason: item.text);
-            expect(
-              byLine,
-              closeTo(_boxTop(_anchorBox(tester, path.last.blockId)), 0.5),
-            );
+            expect(bySlug, greaterThan(byLine + 100.0), reason: item.text);
           } else {
             expect(bySlug, closeTo(byLine, 0.01), reason: item.text);
             compared++;
@@ -622,13 +631,17 @@ void main() {
         await tester.pumpAndSettle();
         await _jumpTo(tester, controller.scrollToLine(line));
         final MarkdownReadingPlace place = controller.readingPlace;
-        final double landed = scroll.offset;
         expect(place.nestedBlockId, isNotNull, reason: 'line $line');
+        final double landed = _screenTop(tester, place.nestedBlockId!);
         expect(controller.lineOfPlace(place), line, reason: 'line $line');
         scroll.jumpTo(0.0);
         await tester.pumpAndSettle();
         await _jumpTo(tester, controller.jumpToPlace(place));
-        expect(scroll.offset, closeTo(landed, 0.5), reason: 'line $line');
+        expect(
+          _screenTop(tester, place.nestedBlockId!),
+          closeTo(landed, 0.5),
+          reason: 'line $line',
+        );
         expect(controller.lineOfPlace(controller.readingPlace), line);
       }
       // Mutation that fails this test: `finish` setting a place built from
@@ -902,15 +915,21 @@ void main() {
           final int line = controller.lineOfPlace(stale);
           expect(line, quote.span.startLine);
           await _jumpTo(tester, controller.scrollToLine(line));
-          final double byLine = scroll.offset;
-          final RenderBox quoteBox = tester.renderObject<RenderBox>(
+          RenderBox quoteBox() => tester.renderObject<RenderBox>(
             find.byKey(ValueKey<String>(quote.blockId)),
           );
-          expect(byLine, closeTo(_clamped(scroll, _boxTop(quoteBox)), 0.5));
+          final double byLine = quoteBox().localToGlobal(Offset.zero).dy;
+          expect(
+            scroll.offset,
+            closeTo(_clamped(scroll, _boxTop(quoteBox())), 0.5),
+          );
           scroll.jumpTo(0.0);
           await tester.pumpAndSettle();
           await _jumpTo(tester, controller.jumpToPlace(stale));
-          expect(scroll.offset, closeTo(byLine, 0.5));
+          expect(
+            quoteBox().localToGlobal(Offset.zero).dy,
+            closeTo(byLine, 0.5),
+          );
           expect(
             controller.readingPlace,
             MarkdownReadingPlace(blockIndex: 30, blockId: quote.blockId),

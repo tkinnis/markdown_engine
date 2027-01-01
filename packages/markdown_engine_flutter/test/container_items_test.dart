@@ -1915,7 +1915,9 @@ void main() {
         'Lead\n\n${_listSource(100, body: (int k) => k == 77 ? '<a id="deep"></a>Item 77' : 'Item $k')}',
         resolveHtml: true,
       );
-      final List<double> offsets = <double>[];
+      // Where the item is on the screen: the scroll offset rests on the
+      // heights estimated above it.
+      final List<double> tops = <double>[];
       for (final MarkdownRenderOptions options in <MarkdownRenderOptions>[
         _whole,
         _virtual,
@@ -1927,10 +1929,10 @@ void main() {
         );
         await tester.pumpAndSettle();
         expect(await reached, isTrue, reason: '$options');
-        offsets.add(h.scroll.offset);
+        tops.add(tester.getTopLeft(_text('Item 77')).dy);
         await tester.pumpWidget(const SizedBox.shrink());
       }
-      expect(offsets.last, closeTo(offsets.first, 0.5));
+      expect(tops.last, closeTo(tops.first, 0.5));
     });
 
     testWidgets('visibleBlocks keeps a list with any mounted item in view', (

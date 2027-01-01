@@ -476,9 +476,11 @@ void main() {
       WidgetTester tester,
     ) async {
       final _View view = await landed(tester);
+      // Each push is further than the steps before it reach, as a step goes
+      // by the heights of the last frame.
       Future<void> push(int frames) async {
         for (int i = 0; i < frames; i++) {
-          view.height.value += 3000;
+          view.height.value *= 2;
           await tester.pump(const Duration(milliseconds: 16));
         }
       }

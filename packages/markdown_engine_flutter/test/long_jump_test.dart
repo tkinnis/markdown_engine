@@ -1,0 +1,864 @@
+// A scroll to a distant place of a document lays out what the new place and
+// its cache extent hold, whatever the distance: the rows passed over are
+// skipped by their heights, measured or estimated. The estimates are settled
+// as heights are learned, and nothing in view moves with them.
+//
+// Each test names the mutations that fail it.
+import 'dart:async' show unawaited;
+import 'dart:math' as math;
+
+import 'package:flutter/gestures.dart';
+import 'package:flutter/material.dart';
+import 'package:flutter/rendering.dart';
+import 'package:flutter_test/flutter_test.dart';
+import 'package:markdown_engine_flutter/markdown_engine_flutter.dart';
+import 'package:markdown_engine_flutter/src/sliver_markdown_document.dart'
+    show
+        debugResetSliverLayoutCounters,
+        debugSliverCorrections,
+        debugSliverJumpStarts,
+        debugSliverLayoutPasses;
+
+/// The view is 800 x 600, the size of a test's window.
+const double _viewport = 600;
+
+/// The space below every block but the last.
+const double _gap = 12;
+
+/// A view of fenced blocks whose builder counts its calls and gives block
+/// `i` the height [heightOf] gives it.
+final class _View {
+  _View(this.tester, this.heightOf, {this.count = 1000, this.cacheExtent}) {
+    addTearDown(scroll.dispose);
+    addTearDown(controller.dispose);
+  }
+
+  final WidgetTester tester;
+  double Function(int block) heightOf;
+  final int count;
+  final double? cacheExtent;
+  final ScrollController scroll = ScrollController();
+  final MarkdownController controller = MarkdownController();
+
+  /// The calls of the builder since this was last set to 0.
+  int built = 0;
+
+  double get cache => cacheExtent ?? 250;
+
+  late final MarkdownBuilderDelegates _delegates = MarkdownBuilderDelegates(
+    buildersReadPositionsLate: true,
+    codeBlockBuilder: (BuildContext context, CodeBlockNode node) {
+      built++;
+      final int block = int.parse(node.literal.trim().split(' ').last);
+      return SizedBox(key: ValueKey<int>(block), height: heightOf(block));
+    },
+  );
+
+  /// One fence per block.
+  String get source =>
+      <String>[for (int i = 0; i < count; i++) '```\nblock $i\n```']
+          .join('\n\n');
+
+  Future<void> show({String? text, double width = 800, double textScale = 1}) =>
+      tester.pumpWidget(
+        MaterialApp(
+          home: MediaQuery(
+            data: MediaQueryData(textScaler: TextScaler.linear(textScale)),
+            child: Align(
+              alignment: Alignment.topLeft,
+              child: SizedBox(
+                width: width,
+                child: MarkdownView(
+                  text ?? source,
+                  controller: controller,
+                  scrollController: scroll,
+                  cacheExtent: cacheExtent,
+                  delegates: _delegates,
+                ),
+              ),
+            ),
+          ),
+        ),
+      );
+
+  /// Jumps to [offset] and lays the view out once.
+  Future<void> jumpTo(double offset) async {
+    built = 0;
+    scroll.jumpTo(offset);
+    await tester.pump();
+  }
+
+  Future<void> jumpToEnd() => jumpTo(scroll.position.maxScrollExtent);
+
+  /// The top on the screen of every block laid out, by its number.
+  Map<int, double> tops() => <int, double>{
+    for (final Element element
+        in find
+            .byWidgetPredicate(
+              (Widget widget) =>
+                  widget is SizedBox && widget.key is ValueKey<int>,
+              skipOffstage: false,
+            )
+            .evaluate())
+      (element.widget.key! as ValueKey<int>).value:
+          (element.renderObject! as RenderBox).localToGlobal(Offset.zero).dy,
+  };
+
+  /// The most blocks [extent] pixels can hold, a block cut by each edge
+  /// included, when no block is lower than [lowest].
+  static int fits(double extent, double lowest) =>
+      (extent / (lowest + _gap)).ceil() + 1;
+
+  /// Walks to the end, a viewport at a time, so that every row is measured.
+  Future<void> walkToEnd() async {
+    while (scroll.offset < scroll.position.maxScrollExtent) {
+      await jumpTo(
+        math.min(scroll.offset + _viewport, scroll.position.maxScrollExtent),
+      );
+    }
+  }
+
+  /// How far the blocks in both [before] and [after] moved, each by the same.
+  static double moved(Map<int, double> before, Map<int, double> after) {
+    final List<double> moves = <double>[
+      for (final MapEntry<int, double> entry in after.entries)
+        if (before[entry.key] case final double top) entry.value - top,
+    ];
+    expect(moves, isNotEmpty);
+    for (final double move in moves) {
+      expect(move, moreOrLessEquals(moves.first, epsilon: 0.01));
+    }
+    return moves.first;
+  }
+
+  /// Whether blocks cover the viewport from top to bottom, up to the gaps
+  /// between them.
+  void expectCovered() {
+    final Map<int, double> tops = this.tops();
+    final List<int> blocks = tops.keys.toList()..sort();
+    double reached = 0;
+    for (final int block in blocks) {
+      final double top = tops[block]!;
+      if (top > _viewport || top + heightOf(block) < 0) {
+        continue;
+      }
+      expect(top, lessThanOrEqualTo(reached + _gap + 0.01));
+      reached = top + heightOf(block);
+    }
+    if (reached < _viewport - _gap - 0.01) {
+      expect(blocks.last, count - 1, reason: 'a hole at $reached');
+    }
+  }
+}
+
+/// Heights from 20 to 159, in no order.
+double _varied(int block) => 20.0 + (block * 37) % 140;
+
+/// 50 low blocks, then blocks about ten times as high.
+double _growing(int block) => block < 50 ? 30 : 60.0 + (block * 53) % 340;
+
+/// 50 low blocks, then blocks more than ten times as high.
+double _leaping(int block) => block < 50 ? 20 : 250.0 + (block * 53) % 340;
+
+/// 50 high blocks, then blocks about a tenth as high.
+double _shrinking(int block) => block < 50 ? 400 : 10.0 + (block * 53) % 40;
+
+void main() {
+  setUp(debugResetSliverLayoutCounters);
+
+  for (final double? cacheExtent in <double?>[null, 0]) {
+    group('with a cache extent of ${cacheExtent ?? 250}', () {
+      // Mutation: return from the jump's start before the rule for a region
+      // below the laid-out rows.
+      testWidgets('a jump down builds what the new place shows, whatever the '
+          'distance', (WidgetTester tester) async {
+        final _View view = _View(tester, (_) => 60, cacheExtent: cacheExtent);
+        await view.show();
+        final int most = _View.fits(_viewport + 2 * view.cache, 60);
+        for (final int viewports in <int>[1, 3, 10, 40, 100]) {
+          await view.jumpTo(0);
+          await view.jumpTo(viewports * _viewport);
+          expect(view.built, lessThanOrEqualTo(most), reason: '$viewports');
+          expect(view.scroll.offset, viewports * _viewport);
+          view.expectCovered();
+        }
+      });
+
+      // Mutation: leave out the rule for a region above the laid-out rows.
+      testWidgets('a jump up builds what the new place shows, whatever the '
+          'distance', (WidgetTester tester) async {
+        final _View view = _View(tester, (_) => 60, cacheExtent: cacheExtent);
+        await view.show();
+        final int most = _View.fits(_viewport + 2 * view.cache, 60);
+        for (final int viewports in <int>[1, 3, 10, 40, 100]) {
+          await view.jumpTo(118 * _viewport);
+          await view.jumpTo((118 - viewports) * _viewport);
+          expect(view.built, lessThanOrEqualTo(most), reason: '$viewports');
+          expect(view.scroll.offset, (118 - viewports) * _viewport);
+          view.expectCovered();
+        }
+      });
+
+      // Mutations: place a row by its estimate at the end too; place the last
+      // row by the mean height in place of its own.
+      testWidgets('a jump to the end of blocks of every height shows the last '
+          'one at the bottom in one frame', (WidgetTester tester) async {
+        final _View view = _View(tester, _varied, cacheExtent: cacheExtent);
+        await view.show();
+        await view.jumpToEnd();
+        expect(
+          view.built,
+          lessThanOrEqualTo(_View.fits(_viewport + view.cache, 20)),
+        );
+        expect(
+          view.tops()[999]! + _varied(999),
+          moreOrLessEquals(_viewport, epsilon: 0.01),
+        );
+        expect(
+          view.scroll.offset,
+          moreOrLessEquals(view.scroll.position.maxScrollExtent),
+        );
+        view.expectCovered();
+      });
+
+      // Mutation: leave the rows where they are when they run out before the
+      // estimated end.
+      testWidgets('a jump to just before the end leaves no hole when the last '
+          'blocks are lower than estimated', (WidgetTester tester) async {
+        final _View view = _View(
+          tester,
+          (int block) => block < 950 ? 100 : 20,
+          cacheExtent: cacheExtent,
+        );
+        await view.show();
+        await view.jumpTo(
+          view.scroll.position.maxScrollExtent - view.cache - 10,
+        );
+        expect(
+          view.built,
+          lessThanOrEqualTo(_View.fits(_viewport + 2 * view.cache, 20) + 2),
+        );
+        expect(view.tops().keys, contains(999));
+        view.expectCovered();
+        expect(view.tops()[999]! + 20, greaterThanOrEqualTo(_viewport - 0.01));
+      });
+
+      // Mutation: leave out the rule for a scroll offset of 0.
+      for (final double Function(int) heights in <double Function(int)>[
+        _growing,
+        _shrinking,
+      ]) {
+        final String name = heights == _growing ? 'low' : 'high';
+        testWidgets('a jump to 0 past unmeasured blocks shows the $name first '
+            'ones at the top', (WidgetTester tester) async {
+          final _View view = _View(tester, heights, cacheExtent: cacheExtent);
+          await view.show();
+          for (final double from in <double>[1, 0.5]) {
+            await view.jumpTo(view.scroll.position.maxScrollExtent * from);
+            await view.jumpTo(0);
+            expect(
+              view.built,
+              lessThanOrEqualTo(_View.fits(_viewport + view.cache, 10)),
+            );
+            expect(view.tops()[0], 0);
+            expect(view.scroll.offset, 0);
+            view.expectCovered();
+          }
+        });
+
+        // Mutations: correct by the whole scroll offset where row 0 is
+        // reached; correct by what one row lacks where the room above runs
+        // out.
+        testWidgets('a scroll up from the end to $name first blocks moves what '
+            'is in view by each step', (WidgetTester tester) async {
+          final _View view = _View(tester, heights, cacheExtent: cacheExtent);
+          await view.show();
+          await view.jumpToEnd();
+          Map<int, double> before = view.tops();
+          int frames = 0;
+          int corrected = 0;
+          while (view.scroll.offset > 0) {
+            expect(++frames, lessThan(4000));
+            final double step = math.min(100, view.scroll.offset);
+            debugResetSliverLayoutCounters();
+            await view.jumpTo(view.scroll.offset - step);
+            expect(view.built, lessThanOrEqualTo(100 / 22 + 1));
+            expect(debugSliverLayoutPasses, lessThanOrEqualTo(4));
+            corrected += debugSliverCorrections == 0 ? 0 : 1;
+            final Map<int, double> after = view.tops();
+            // With no cache extent the step that asks for 0 is also the first
+            // to lay out the rows above, and the start of the document wins.
+            if (view.scroll.offset > 0 || view.cache > 0) {
+              expect(
+                _View.moved(before, after),
+                moreOrLessEquals(step, epsilon: 0.5),
+              );
+            }
+            before = after;
+          }
+          expect(before[0], 0);
+          expect(corrected, lessThan(frames / 10));
+          view.expectCovered();
+        });
+      }
+
+      // Mutation: place the row that holds the top of the view, and not the
+      // start of the cache region.
+      testWidgets('300 jumps leave the offset as asked, in one pass each', (
+        WidgetTester tester,
+      ) async {
+        final _View view = _View(tester, _growing, cacheExtent: cacheExtent);
+        await view.show();
+        final math.Random random = math.Random(7);
+        for (int i = 0; i < 300; i++) {
+          final double offset =
+              random.nextDouble() * view.scroll.position.maxScrollExtent;
+          final bool leaps = (offset - view.scroll.offset).abs() > 1200;
+          debugResetSliverLayoutCounters();
+          await view.jumpTo(offset);
+          if (leaps) {
+            expect(view.scroll.offset, offset);
+            expect(debugSliverLayoutPasses, 1);
+          }
+          view.expectCovered();
+        }
+      });
+    });
+  }
+
+  group('at rest after a badly estimated jump', () {
+    // Mutation: correct without waiting for the position to rest.
+    testWidgets('the offset is settled once, and nothing in view moves', (
+      WidgetTester tester,
+    ) async {
+      final _View view = _View(tester, _leaping);
+      await view.show();
+      final double estimated = view.scroll.position.maxScrollExtent;
+      view.scroll.jumpTo(estimated);
+      final Drag drag = view.scroll.position.drag(DragStartDetails(), () {});
+      for (int i = 0; i < 3; i++) {
+        await tester.pump();
+      }
+      final Map<int, double> before = view.tops();
+      expect(debugSliverCorrections, 0);
+      expect(view.scroll.offset, estimated);
+
+      drag.cancel();
+      for (int i = 0; i < 5; i++) {
+        await tester.pump();
+      }
+      expect(debugSliverCorrections, 1);
+      expect(_View.moved(before, view.tops()), moreOrLessEquals(0));
+      expect(view.scroll.offset, greaterThan(1.5 * estimated));
+      expect(
+        view.scroll.offset,
+        moreOrLessEquals(view.scroll.position.maxScrollExtent, epsilon: 0.01),
+      );
+    });
+
+    // Mutation: leave out the check, in the layout that would correct the
+    // offset, that the position still rests.
+    testWidgets('an animation that starts first keeps its distance', (
+      WidgetTester tester,
+    ) async {
+      final _View view = _View(tester, _leaping);
+      await view.show();
+      await view.jumpToEnd();
+      final Map<int, double> before = view.tops();
+      unawaited(
+        view.scroll.animateTo(
+          view.scroll.offset - 480,
+          duration: const Duration(milliseconds: 100),
+          curve: Curves.linear,
+        ),
+      );
+      for (int i = 0; i < 5; i++) {
+        await tester.pump(const Duration(milliseconds: 16));
+        expect(debugSliverCorrections, 0);
+      }
+      await tester.pumpAndSettle();
+      expect(debugSliverCorrections, 1);
+      expect(
+        _View.moved(before, view.tops()),
+        moreOrLessEquals(480, epsilon: 0.5),
+      );
+    });
+
+    // Mutation: correct while the animation runs.
+    testWidgets('animated pages from the end to the start each move the view '
+        'by a page', (WidgetTester tester) async {
+      final _View view = _View(tester, _growing);
+      await view.show();
+      await view.jumpToEnd();
+      await tester.pump();
+      int pages = 0;
+      while (view.scroll.offset > 0) {
+        expect(++pages, lessThan(1000));
+        final double page = math.min(480, view.scroll.offset);
+        final Map<int, double> before = view.tops();
+        unawaited(
+          view.scroll.animateTo(
+            view.scroll.offset - page,
+            duration: const Duration(milliseconds: 100),
+            curve: Curves.easeInOut,
+          ),
+        );
+        for (int i = 0; i < 10; i++) {
+          await tester.pump(const Duration(milliseconds: 16));
+          view.expectCovered();
+        }
+        await tester.pump();
+        // The last page ends at row 0, wherever that turns out to be.
+        if (view.tops()[0] == null) {
+          expect(
+            _View.moved(before, view.tops()),
+            moreOrLessEquals(page, epsilon: 0.5),
+            reason: 'page $pages',
+          );
+        }
+      }
+      expect(view.tops()[0], 0);
+    });
+  });
+
+  group('heights over an edit', () {
+    String edited(_View view, int block) =>
+        view.source.replaceFirst('block $block\n', 'new block $block\n');
+
+    // Mutation: drop every height when the blocks change.
+    testWidgets('an edit above and one below leave the way up measured', (
+      WidgetTester tester,
+    ) async {
+      final _View view = _View(tester, _growing, count: 200);
+      await view.show();
+      await view.walkToEnd();
+      await view.jumpTo(view.scroll.offset / 2);
+      final Map<int, double> before = view.tops();
+      await view.show(text: '${edited(view, 3)}\n\n```\nblock 200\n```');
+      expect(_View.moved(before, view.tops()), 0);
+      debugResetSliverLayoutCounters();
+      while (view.scroll.offset > 0) {
+        final Map<int, double> before = view.tops();
+        final double step = math.min(100, view.scroll.offset);
+        await view.jumpTo(view.scroll.offset - step);
+        expect(_View.moved(before, view.tops()), moreOrLessEquals(step));
+      }
+      expect(debugSliverCorrections, 0);
+    });
+
+    // Mutation: keep the height of the row before the changed ones.
+    testWidgets('the changed row and the one before it are measured again', (
+      WidgetTester tester,
+    ) async {
+      final _View view = _View(tester, _varied, count: 200);
+      await view.show();
+      await view.walkToEnd();
+      await view.jumpTo(0);
+      double rowOf(int block) => _varied(block) + (block == 199 ? 0 : _gap);
+      final double all = <double>[for (int i = 0; i < 200; i++) rowOf(i)]
+          .reduce((double a, double b) => a + b);
+      expect(
+        view.scroll.position.maxScrollExtent,
+        moreOrLessEquals(all - _viewport, epsilon: 0.01),
+      );
+      await view.show(text: edited(view, 150));
+      final double measured = all - rowOf(149) - rowOf(150);
+      expect(
+        view.scroll.position.maxScrollExtent,
+        moreOrLessEquals(
+          measured + 2 * measured / 198 - _viewport,
+          epsilon: 0.01,
+        ),
+      );
+    });
+
+    // Mutation: start a jump in a layout whose region begins where the last
+    // one's did.
+    testWidgets('appends and edits start no jump and build what changed', (
+      WidgetTester tester,
+    ) async {
+      final _View view = _View(tester, (_) => 60, count: 20);
+      await view.show();
+      String text = view.source;
+      for (int i = 0; i < 20; i++) {
+        text = '$text\n\n```\nblock ${20 + i}\n```';
+        view.built = 0;
+        await view.show(text: text);
+        expect(view.built, lessThanOrEqualTo(1));
+      }
+      for (int i = 0; i < 20; i++) {
+        text = i.isEven
+            ? text.replaceFirst('block 2\n', 'new block 2\n')
+            : text.replaceFirst('new block 2\n', 'block 2\n');
+        view.built = 0;
+        await view.show(text: text);
+        expect(view.built, lessThanOrEqualTo(1));
+      }
+      expect(debugSliverJumpStarts, 0);
+      expect(debugSliverCorrections, 0);
+    });
+  });
+
+  // Mutation: start a jump in a layout whose region begins where the last
+  // one's did.
+  testWidgets('blocks that settle above a reader of a stream leave what is in '
+      'view in place', (WidgetTester tester) async {
+    final StreamingMarkdownController stream = StreamingMarkdownController();
+    final _View view = _View(
+      tester,
+      (int block) => block < 30 ? 60 : 1000.0 + 100 * (block % 3),
+    );
+    addTearDown(stream.dispose);
+    stream.append(
+      '${<String>[for (int i = 0; i < 30; i++) '```\nblock $i\n```'].join('\n\n')}\n\n',
+    );
+    stream.append('```\nblock 30');
+    await tester.pumpWidget(
+      MaterialApp(
+        home: MarkdownView.streaming(
+          controller: stream,
+          scrollController: view.scroll,
+          delegates: view._delegates,
+        ),
+      ),
+    );
+    await tester.pumpAndSettle();
+    await view.jumpToEnd();
+    await tester.pumpAndSettle();
+    await view.jumpTo(view.scroll.offset - 100);
+    for (int block = 31; block < 40; block++) {
+      final Map<int, double> before = view.tops();
+      view.built = 0;
+      debugResetSliverLayoutCounters();
+      stream.append('\n```\n\n```\nblock $block');
+      for (int i = 0; i < 4; i++) {
+        await tester.pump(const Duration(milliseconds: 50));
+      }
+      expect(_View.moved(before, view.tops()), moreOrLessEquals(0));
+      expect(debugSliverJumpStarts, 0);
+      expect(view.built, lessThanOrEqualTo(4));
+      // On into the block that is still open.
+      await view.jumpTo(view.scroll.offset + 1000);
+      await tester.pump();
+    }
+  });
+
+  // Mutation: keep the heights when the width changes.
+  testWidgets('the ends are exact after the width and the text scale change', (
+    WidgetTester tester,
+  ) async {
+    final _View view = _View(tester, _varied);
+    await view.show();
+    await view.jumpTo(40000);
+    for (final (double width, double textScale, double factor)
+        in <(double, double, double)>[(500, 1, 3), (500, 2, 0.5)]) {
+      view.heightOf = (int block) => factor * _varied(block);
+      await view.show(width: width, textScale: textScale);
+      for (int i = 0; i < 2; i++) {
+        await view.jumpToEnd();
+        expect(
+          view.built,
+          lessThanOrEqualTo(_View.fits(_viewport + view.cache, factor * 20)),
+        );
+        expect(
+          view.tops()[999]! + view.heightOf(999),
+          moreOrLessEquals(_viewport, epsilon: 0.01),
+        );
+        await view.jumpTo(0);
+        expect(
+          view.built,
+          lessThanOrEqualTo(_View.fits(_viewport + view.cache, factor * 20)),
+        );
+        expect(view.tops()[0], 0);
+        view.expectCovered();
+      }
+      await view.jumpTo(40000);
+      expect(tester.takeException(), isNull);
+    }
+  });
+
+  // Mutations: leave the kept rows where they were laid out; place them a
+  // frame later.
+  testWidgets('a row kept for its selection is placed by the heights learned '
+      'since', (WidgetTester tester) async {
+    final ScrollController scroll = ScrollController();
+    addTearDown(scroll.dispose);
+    final String source = <String>[
+      for (int i = 0; i < 400; i++)
+        'P$i ${'word ' * (i < 30 ? 3 : 20 + (i * 53) % 150)}',
+    ].join('\n\n');
+    await tester.pumpWidget(
+      MaterialApp(
+        home: Scaffold(body: MarkdownView(source, scrollController: scroll)),
+      ),
+    );
+    scroll.jumpTo(scroll.position.maxScrollExtent * 0.9);
+    await tester.pumpAndSettle();
+    final TestGesture gesture = await tester.startGesture(
+      const Offset(60, 200),
+      kind: PointerDeviceKind.mouse,
+    );
+    await tester.pump();
+    await gesture.moveTo(const Offset(300, 220));
+    await tester.pump();
+    await gesture.up();
+    await tester.pumpAndSettle();
+
+    /// The kept rows and the end of the laid-out ones.
+    (Map<int, double>, int, double) rows() {
+      final RenderSliverMultiBoxAdaptor sliver = tester.allRenderObjects
+          .whereType<RenderSliverMultiBoxAdaptor>()
+          .first;
+      final Map<int, double> kept = <int, double>{};
+      sliver.visitChildren((RenderObject child) {
+        final SliverMultiBoxAdaptorParentData data =
+            child.parentData! as SliverMultiBoxAdaptorParentData;
+        if (data.keptAlive) {
+          kept[data.index!] = data.layoutOffset!;
+        }
+      });
+      final RenderBox last = sliver.lastChild!;
+      return (
+        kept,
+        sliver.indexOf(last),
+        sliver.childScrollOffset(last)! + last.size.height,
+      );
+    }
+
+    scroll.jumpTo(0);
+    await tester.pump();
+    final int selected = rows().$1.keys.single;
+    final double placedAtStart = rows().$1[selected]!;
+    while (rows().$2 < selected - 40) {
+      scroll.jumpTo(scroll.offset + 300);
+      (Map<int, double>, int, double)? inFrame;
+      tester.binding.addPostFrameCallback((_) => inFrame = rows());
+      await tester.pump();
+      final (Map<int, double> kept, int last, double end) = inFrame!;
+      if (last < selected) {
+        expect(kept[selected], greaterThanOrEqualTo(end));
+      }
+    }
+    expect(rows().$1[selected], greaterThan(1.5 * placedAtStart));
+  });
+
+  group('between other slivers', () {
+    for (final bool padded in <bool>[false, true]) {
+      // Mutation: report the height of the rows walked when the view is past
+      // the sliver.
+      testWidgets(
+        'jumps past and into a document ${padded ? 'with a padding ' : ''}'
+        'leave the slivers around it in place',
+        (WidgetTester tester) async {
+          final ScrollController scroll = ScrollController();
+          addTearDown(scroll.dispose);
+          int built = 0;
+          const Key head = ValueKey<String>('head');
+          const Key foot = ValueKey<String>('foot');
+          final MarkdownDocument document = const MarkdownEngine().parse(
+            <String>[for (int i = 0; i < 1000; i++) '```\nblock $i\n```']
+                .join('\n\n'),
+          );
+          final Widget sliver = SliverMarkdownDocument(
+            document: document,
+            padding: padded ? const EdgeInsets.all(20) : null,
+            delegates: MarkdownBuilderDelegates(
+              codeBlockBuilder: (BuildContext context, CodeBlockNode node) {
+                built++;
+                final int block = int.parse(
+                  node.literal.trim().split(' ').last,
+                );
+                return SizedBox(
+                  key: ValueKey<int>(block),
+                  height: _growing(block),
+                );
+              },
+            ),
+          );
+          await tester.pumpWidget(
+            MaterialApp(
+              home: CustomScrollView(
+                controller: scroll,
+                slivers: <Widget>[
+                  const SliverToBoxAdapter(
+                    key: head,
+                    child: SizedBox(height: 3000, child: Placeholder()),
+                  ),
+                  sliver,
+                  const SliverToBoxAdapter(
+                    child: SizedBox(key: foot, height: 3000),
+                  ),
+                ],
+              ),
+            ),
+          );
+          // Lays out the first rows.
+          scroll.jumpTo(3000);
+          await tester.pump();
+          built = 0;
+          final double end = scroll.position.maxScrollExtent;
+          scroll.jumpTo(end);
+          await tester.pump();
+          expect(built, lessThanOrEqualTo(1));
+          expect(scroll.offset, end);
+          expect(scroll.position.maxScrollExtent, moreOrLessEquals(end));
+          expect(
+            tester.getBottomLeft(find.byKey(foot)).dy,
+            moreOrLessEquals(600),
+          );
+
+          // Up to the document, whose last block then ends where the sliver
+          // after it starts.
+          scroll.jumpTo(end - 2700);
+          await tester.pump();
+          expect(
+            tester.getTopLeft(find.byKey(foot)).dy,
+            moreOrLessEquals(
+              tester.getBottomLeft(find.byKey(const ValueKey<int>(999))).dy +
+                  (padded ? 20 : 0),
+              epsilon: 0.01,
+            ),
+          );
+
+          // Over the document at once: the one before it has not moved.
+          built = 0;
+          scroll.jumpTo(2600);
+          await tester.pump();
+          expect(built, lessThanOrEqualTo(_View.fits(_viewport, 30)));
+          expect(
+            tester.getTopLeft(find.byKey(const ValueKey<int>(0))).dy,
+            moreOrLessEquals(padded ? 420 : 400),
+          );
+          expect(scroll.offset, 2600);
+          expect(tester.takeException(), isNull);
+        },
+      );
+    }
+
+    // Mutation: share the offsets of the last layout between slivers.
+    testWidgets('two views of one document jump on their own', (
+      WidgetTester tester,
+    ) async {
+      final MarkdownDocument document = const MarkdownEngine().parse(
+        <String>[for (int i = 0; i < 1000; i++) 'Line $i.'].join('\n\n'),
+      );
+      final List<ScrollController> scrolls = <ScrollController>[
+        ScrollController(),
+        ScrollController(),
+      ];
+      for (final ScrollController scroll in scrolls) {
+        addTearDown(scroll.dispose);
+      }
+      await tester.pumpWidget(
+        MaterialApp(
+          home: Row(
+            children: <Widget>[
+              for (final ScrollController scroll in scrolls)
+                Expanded(
+                  child: MarkdownView.document(
+                    document: document,
+                    scrollController: scroll,
+                  ),
+                ),
+            ],
+          ),
+        ),
+      );
+      scrolls.first.jumpTo(scrolls.first.position.maxScrollExtent);
+      await tester.pumpAndSettle();
+      expect(find.text('Line 999.'), findsOneWidget);
+      expect(find.text('Line 0.'), findsOneWidget);
+      expect(scrolls.last.offset, 0);
+      expect(debugSliverJumpStarts, 1);
+    });
+  });
+
+  group('jumps of the controller over 1,000 blocks', () {
+    /// A heading before every tenth fence.
+    String sourceOf() => <String>[
+      for (int i = 0; i < 1000; i++) ...<String>[
+        if (i % 10 == 0) '## Part $i',
+        '```\nblock $i\n```',
+      ],
+    ].join('\n\n');
+
+    // Mutation: leave out the rule for a region below the laid-out rows.
+    testWidgets('a heading, its line and its place are reached with few '
+        'builds', (WidgetTester tester) async {
+      final _View view = _View(tester, _growing);
+      await view.show(text: sourceOf());
+      final math.Random random = math.Random(3);
+      for (int i = 0; i < 20; i++) {
+        final int part = 10 * random.nextInt(97);
+        final MarkdownReadingPlace place = MarkdownReadingPlace(
+          blockIndex: part ~/ 10 * 11,
+        );
+        for (final Future<Object?> Function() jump
+            in <Future<Object?> Function()>[
+              () => view.controller.scrollToAnchor(
+                'part-$part',
+                duration: Duration.zero,
+              ),
+              () => view.controller.scrollToLine(
+                view.controller.document.outline[part ~/ 10].line,
+                duration: Duration.zero,
+              ),
+              () => view.controller.jumpToPlace(place, duration: Duration.zero),
+            ]) {
+          await view.jumpTo(random.nextDouble() * 30000);
+          await tester.pump();
+          view.built = 0;
+          bool done = false;
+          unawaited(jump().whenComplete(() => done = true));
+          int frames = 0;
+          await tester.idle();
+          while (!done) {
+            expect(++frames, lessThan(16));
+            await tester.pump(const Duration(milliseconds: 16));
+          }
+          await tester.pump();
+          expect(
+            view.built,
+            lessThanOrEqualTo((frames + 1) * _View.fits(1100, 30)),
+          );
+          expect(
+            tester.getTopLeft(find.text('Part $part')).dy,
+            moreOrLessEquals(0, epsilon: 0.5),
+          );
+        }
+      }
+    });
+
+    // Mutation: leave the locked offset as it was when the held target is
+    // found in place.
+    testWidgets('a place reached by a jump stays the reading place when the '
+        'offset is settled at rest', (WidgetTester tester) async {
+      final _View view = _View(tester, _growing);
+      await view.show(text: sourceOf());
+      const MarkdownReadingPlace place = MarkdownReadingPlace(
+        blockIndex: 880,
+        offsetFraction: 0.25,
+      );
+      unawaited(view.controller.jumpToPlace(place, duration: Duration.zero));
+      double? jumpedTo;
+      for (int i = 0; i < 20; i++) {
+        final int corrections = debugSliverCorrections;
+        final double offset = view.scroll.offset;
+        await tester.pump();
+        if (debugSliverCorrections > corrections) {
+          jumpedTo = offset;
+        }
+      }
+      expect(jumpedTo, isNotNull);
+      expect(view.scroll.offset, isNot(moreOrLessEquals(jumpedTo!)));
+      final MarkdownReadingPlace reached = view.controller.readingPlace;
+      // What tells every listener of the position where it is.
+      // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
+      view.scroll.position.notifyListeners();
+      await tester.pump();
+      expect(view.controller.readingPlace, same(reached));
+      expect(view.controller.readingPlace.blockIndex, 880);
+      expect(view.controller.readingPlace.offsetFraction, 0.25);
+    });
+  });
+}

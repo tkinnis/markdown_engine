@@ -427,7 +427,14 @@ void main() {
       addTearDown(scroll.dispose);
       const Key key = ValueKey<String>('edited');
       await _pump(tester, first.document, key: key, scroll: scroll);
-      await _jumpToEnd(tester, scroll);
+      // A viewport at a time: a chain is recorded as it is laid out.
+      while (scroll.offset < scroll.position.maxScrollExtent) {
+        await _jumpTo(
+          tester,
+          scroll,
+          math.min(scroll.offset + 300, scroll.position.maxScrollExtent),
+        );
+      }
       final int at = source.indexOf('Line 0001.') + 'Line 0001'.length;
       final IncrementalParseResult edited = parser.parseIncremental(
         '${source.substring(0, at)}x${source.substring(at)}',
@@ -444,6 +451,84 @@ void main() {
       }
       expect(debugFloatChainSearches, greaterThan(0));
       expect(debugFloatChainRowsMaterialized, 0);
+    });
+
+    // Mutations: start a jump at the row itself, whatever chain reaches it;
+    // put it where the heights above its chain's start would end.
+    testWidgets('a jump into a reach lays the rows in view out as a forward '
+        'scroll does', (WidgetTester tester) async {
+      // Each float reaches about nine rows down.
+      final MarkdownDocument document = _parse(workload(floatHeight: 380));
+      final List<String> texts = <String>[
+        for (int k = 1200; k < 1300; k++)
+          '${k % 10 == 0 ? 'Host' : 'Line'} ${_number(k)}.',
+      ];
+      // The offset a block starts at, every row 40 px apart.
+      const double offset = 40.0 * 1237;
+      final ScrollController forward = ScrollController();
+      addTearDown(forward.dispose);
+      await _pump(
+        tester,
+        document,
+        key: const ValueKey<String>('forward'),
+        scroll: forward,
+      );
+      for (double at = 300; at < offset; at += 300) {
+        await _jumpTo(tester, forward, at);
+      }
+      await _jumpTo(tester, forward, offset);
+      final Map<String, (double, List<double>)> expected = _visibleRows(
+        tester,
+        texts,
+      );
+      expect(expected, isNotEmpty);
+
+      final ScrollController scroll = ScrollController();
+      addTearDown(scroll.dispose);
+      await _pump(
+        tester,
+        document,
+        key: const ValueKey<String>('jumped'),
+        scroll: scroll,
+      );
+      debugResetFloatChainCounters();
+      await _jumpTo(tester, scroll, offset);
+      expect(debugFloatChainLongestMaterialization, inInclusiveRange(1, 128));
+      expect(scroll.offset, offset);
+      _expectSameRows(_visibleRows(tester, texts), expected, 'jumped');
+    });
+
+    // Mutations: collect the rows laid out to learn a chain as soon as the
+    // region holds none of them; never release them.
+    testWidgets('a scroll up after a jump keeps the rows it learned chains '
+        'from, within 128 rows of the region', (WidgetTester tester) async {
+      final ScrollController scroll = ScrollController();
+      addTearDown(scroll.dispose);
+      await _pump(
+        tester,
+        _parse(workload(floatHeight: 20)),
+        key: const ValueKey<String>('learned'),
+        scroll: scroll,
+      );
+      await _jumpToEnd(tester, scroll);
+      int mounted() => tester.allRenderObjects
+          .whereType<RenderSliverMultiBoxAdaptor>()
+          .first
+          .childCount;
+      // The view and its cache extent hold 800 px.
+      const int region = 800 ~/ 40 + 2;
+      debugResetFloatChainCounters();
+      const int steps = 60;
+      for (int i = 0; i < steps; i++) {
+        await _jumpTo(tester, scroll, scroll.offset - 200);
+        expect(mounted(), lessThanOrEqualTo(region + 2 * 128));
+      }
+      expect(
+        debugFloatChainRowsMaterialized,
+        lessThanOrEqualTo(2 * steps * 200 ~/ 40),
+      );
+      await _jumpTo(tester, scroll, scroll.offset + 200);
+      expect(mounted(), lessThanOrEqualTo(region));
     });
 
     // Mutation: search for a chain without the empty check on the float
