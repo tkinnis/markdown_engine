@@ -775,24 +775,28 @@ final class IncrementalMarkdownParser {
 
     // The fold window's blocks the edit left as they were, at its ends and
     // inside a container it rebuilt, hold the headings they held; a window
-    // no fold widened is searched whole.
-    final bool headingsChanged = sharedEnds == null
-        ? _rangeHoldsHeading(prevBlocks, foldStart, prevFoldEnd) ||
-              _rangeHoldsHeading(foldBlocks, foldStart, foldEnd)
-        : windowHeadingsDiffer(
-            prevBlocks,
-            foldStart,
-            prevFoldEnd,
-            foldBlocks,
-            foldStart,
-            foldEnd,
-            move: (
-              oldEnd: dirtyOldEnd,
-              offsetDelta: offsetDelta,
-              lineDelta: lineDelta,
-            ),
-            sharedEnds: sharedEnds,
-          );
+    // no fold widened is searched whole. A fold reads the headings inline
+    // content took in from the Markdown layer, with the slugs they have there.
+    final bool headingsChanged =
+        runIndex.absorbsHeadings ||
+        prevRunIndex.absorbsHeadings ||
+        (sharedEnds == null
+            ? _rangeHoldsHeading(prevBlocks, foldStart, prevFoldEnd) ||
+                  _rangeHoldsHeading(foldBlocks, foldStart, foldEnd)
+            : windowHeadingsDiffer(
+                prevBlocks,
+                foldStart,
+                prevFoldEnd,
+                foldBlocks,
+                foldStart,
+                foldEnd,
+                move: (
+                  oldEnd: dirtyOldEnd,
+                  offsetDelta: offsetDelta,
+                  lineDelta: lineDelta,
+                ),
+                sharedEnds: sharedEnds,
+              ));
 
     final List<MarkdownBlockNode> finalBlocks;
     final List<MarkdownOutlineItem>? outline;

@@ -22,9 +22,11 @@ int countTotalBlocks(List<MarkdownBlockNode> blocks) {
   return total;
 }
 
-/// Returns whether [block] or any of its nested containers holds a [HeadingNode].
+/// Returns whether [block] or any of its nested containers holds a
+/// [HeadingNode], in a child list or in inline content that took it in
+/// ([HtmlRunAttachment.absorbedHeadings]).
 bool blockContainsHeading(MarkdownBlockNode block) {
-  if (block is HeadingNode) {
+  if (block is HeadingNode || absorbedHeadingsOf(block) != null) {
     return true;
   }
   if (block is HtmlBlockNode) {
@@ -70,7 +72,7 @@ final class _HeadingSearch {
 
   /// Whether [block] or a block nested in it is a heading.
   bool inBlock(MarkdownBlockNode block) {
-    if (block is HeadingNode) {
+    if (block is HeadingNode || absorbedHeadingsOf(block) != null) {
       return true;
     }
     if (block is HtmlBlockNode) {
@@ -82,6 +84,73 @@ final class _HeadingSearch {
     forEachChildBlockList(block, _visitChildren);
     return _found;
   }
+}
+
+/// The headings inline content took in ([HtmlRunAttachment.absorbedHeadings])
+/// of the run nodes a heading walk is inside of, given to the walk where they
+/// stand in the source between the headings the child lists hold, so every
+/// walk visits a document's headings in one order.
+final class _AbsorbedHeadingWalk {
+  _AbsorbedHeadingWalk(this._visit);
+
+  /// Visits a heading and answers the one that takes its place.
+  final HeadingNode Function(HeadingNode heading) _visit;
+
+  final List<_AbsorbedHeadingRun> _open = <_AbsorbedHeadingRun>[];
+
+  /// Starts on the headings of [attachment], the one of a run node stored at
+  /// [offsetDelta] from its place in the source.
+  void enter(HtmlRunAttachment attachment, int offsetDelta) => _open.add(
+    _AbsorbedHeadingRun(
+      attachment.absorbedHeadings!,
+      attachment.offsetDelta + offsetDelta,
+    ),
+  );
+
+  /// Visits the headings not visited yet that start before [offset].
+  void visitBefore(int offset) {
+    for (int i = 0; i < _open.length; i++) {
+      _visitRun(_open[i], offset);
+    }
+  }
+
+  /// Visits the rest of the headings of the run node entered last, and answers
+  /// its headings as the walk left them: the list it holds when none changed.
+  List<AbsorbedHeading> leave() {
+    final _AbsorbedHeadingRun run = _open.removeLast();
+    _visitRun(run, null);
+    return run.headings;
+  }
+
+  void _visitRun(_AbsorbedHeadingRun run, int? before) {
+    while (run.next < run.headings.length) {
+      final AbsorbedHeading held = run.headings[run.next];
+      if (before != null && held.startOffset + run.offsetDelta >= before) {
+        return;
+      }
+      final HeadingNode visited = _visit(held.heading);
+      if (!identical(visited, held.heading)) {
+        if (!run.changed) {
+          run.headings = List<AbsorbedHeading>.of(run.headings);
+          run.changed = true;
+        }
+        run.headings[run.next] = (
+          startOffset: held.startOffset,
+          heading: visited,
+        );
+      }
+      run.next++;
+    }
+  }
+}
+
+final class _AbsorbedHeadingRun {
+  _AbsorbedHeadingRun(this.headings, this.offsetDelta);
+
+  List<AbsorbedHeading> headings;
+  final int offsetDelta;
+  int next = 0;
+  bool changed = false;
 }
 
 /// Returns whether normalized `text[start..end)` contains a `[...]:` token
@@ -223,33 +292,47 @@ void _walkSettledHeadingTexts(
   MarkdownOptions options,
   void Function(String) onHeadingText,
 ) {
-  void walkBlock(MarkdownBlockNode b) {
-    if (b is HeadingNode) {
-      if (headingTakesGeneratedSlug(b, options)) {
-        onHeadingText(headingSlugBaseOf(b));
-      }
-      return;
+  HeadingNode visit(HeadingNode heading) {
+    if (headingTakesGeneratedSlug(heading, options)) {
+      onHeadingText(headingSlugBaseOf(heading));
     }
-    if (b is HtmlBlockNode) {
-      if (htmlBlockHoldsHeadings(b)) {
-        final ResolvedHtmlFragment pre = rawPreResolvedHtmlFragment(b)!;
-        for (int i = 0; i < pre.blocks.length; i++) {
-          walkBlock(pre.blocks[i]);
-        }
-      }
+    return heading;
+  }
+
+  _AbsorbedHeadingWalk? absorbed;
+  void walkBlock(MarkdownBlockNode b, int offsetDelta, int lineDelta) {
+    if (b is HeadingNode) {
+      absorbed?.visitBefore(b.span.startOffset + offsetDelta);
+      visit(b);
       return;
     }
     if (!blockContainsHeading(b)) {
       return;
     }
-    forEachChildBlockList(b, (List<MarkdownBlockNode> children) {
-      for (int i = 0; i < children.length; i++) {
-        walkBlock(children[i]);
-      }
-    });
+    final bool absorbs = absorbedHeadingsOf(b) != null;
+    if (absorbs) {
+      (absorbed ??= _AbsorbedHeadingWalk(
+        visit,
+      )).enter(htmlRunAttachmentOf(b)!, offsetDelta);
+    }
+    // An HTML block with no heading is left to its first reader.
+    if (b is! HtmlBlockNode || htmlBlockHoldsHeadings(b)) {
+      forEachChildBlockListWithDeltas(b, offsetDelta, lineDelta, (
+        List<MarkdownBlockNode> children,
+        int childOffsetDelta,
+        int childLineDelta,
+      ) {
+        for (int i = 0; i < children.length; i++) {
+          walkBlock(children[i], childOffsetDelta, childLineDelta);
+        }
+      });
+    }
+    if (absorbs) {
+      absorbed!.leave();
+    }
   }
 
-  walkBlock(block);
+  walkBlock(block, 0, 0);
 }
 
 /// The text [heading]'s slug is made from: its attached slug base
@@ -642,8 +725,9 @@ HeadingNode headingWithSlug(HeadingNode heading, String? slug) {
 
 /// Recomputes deduplicated heading slugs across resolved HTML [blocks] using
 /// [slugGenerator], optionally appending outline entries into [outline]
-/// shifted by ([offsetDelta], [lineDelta]), and notifying [onHeadingRebuilt]
-/// whenever a [HeadingNode] is replaced.
+/// shifted by ([offsetDelta], [lineDelta]), notifying [onHeadingRebuilt]
+/// whenever a [HeadingNode] is replaced, and calling [beforeHeading] with the
+/// place of each one before its slug is taken.
 List<MarkdownBlockNode> recomputeResolvedHtmlBlockSlugs(
   List<MarkdownBlockNode> blocks,
   MarkdownOptions options,
@@ -653,6 +737,7 @@ List<MarkdownBlockNode> recomputeResolvedHtmlBlockSlugs(
   int lineDelta = 0,
   void Function(HeadingNode oldHeading, HeadingNode newHeading)?
   onHeadingRebuilt,
+  void Function(int startOffset)? beforeHeading,
 }) {
   MarkdownBlockNode visitHtmlChild(MarkdownBlockNode child) {
     if (child is! HeadingNode && child is! HtmlBlockNode) {
@@ -660,6 +745,7 @@ List<MarkdownBlockNode> recomputeResolvedHtmlBlockSlugs(
     }
     final MarkdownBlockNode visitedChild = switch (child) {
       HeadingNode() => () {
+        beforeHeading?.call(child.span.startOffset + offsetDelta);
         final bool hasExplicit = headingHasExplicitId(child, options);
         final String? slug = resolveHeadingSlug(child, options, slugGenerator);
         if (outline != null && (options.headingSlugs || hasExplicit)) {
@@ -697,6 +783,7 @@ List<MarkdownBlockNode> recomputeResolvedHtmlBlockSlugs(
               offsetDelta: offsetDelta + rawHtmlChildOffsetDelta(child),
               lineDelta: lineDelta + rawHtmlChildLineDelta(child),
               onHeadingRebuilt: onHeadingRebuilt,
+              beforeHeading: beforeHeading,
             );
         if (identical(updatedInner, pre.blocks)) {
           return child;
@@ -725,7 +812,9 @@ List<MarkdownBlockNode> recomputeResolvedHtmlBlockSlugs(
 /// Recomputes deduplicated heading slugs and outline items recursively across
 /// all container blocks in [blocks], reusing unchanged containers by reference.
 /// The rebuilt blocks carry the facts [blocks] hold ([carryRunAttachment]),
-/// the split groups the fold feeds as one block among them.
+/// the split groups the fold feeds as one block among them. A heading inline
+/// content took in ([HtmlRunAttachment.absorbedHeadings]) takes its slug among
+/// the others, in source order, and has no outline entry.
 ({List<MarkdownBlockNode> blocks, List<MarkdownOutlineItem> outline})
 recomputeSlugsAndOutline(
   List<MarkdownBlockNode> blocks,
@@ -735,13 +824,26 @@ recomputeSlugsAndOutline(
   final HeadingSlugGenerator gen =
       slugGenerator ?? HeadingSlugGenerator(style: options.headingSlugStyle);
   final List<MarkdownOutlineItem> outline = <MarkdownOutlineItem>[];
+  late final _AbsorbedHeadingWalk absorbed = _AbsorbedHeadingWalk(
+    (HeadingNode heading) =>
+        headingWithSlug(heading, resolveHeadingSlug(heading, options, gen)),
+  );
+  bool absorbs = false;
+  void beforeHeading(int startOffset) {
+    if (absorbs) {
+      absorbed.visitBefore(startOffset);
+    }
+  }
 
-  MarkdownBlockNode visitBlock(MarkdownBlockNode b) {
+  late final MarkdownBlockNode Function(MarkdownBlockNode) visitBlock;
+
+  MarkdownBlockNode visitLists(MarkdownBlockNode b) {
     if (b is! HeadingNode && b is! HtmlBlockNode) {
       return rebuildContainerBlock(b, visitBlock, raw: false);
     }
     final MarkdownBlockNode rebuilt = switch (b) {
       HeadingNode() => () {
+        beforeHeading(b.span.startOffset);
         final bool hasExplicit = headingHasExplicitId(b, options);
         final String? slug = resolveHeadingSlug(b, options, gen);
         if (options.headingSlugs || hasExplicit) {
@@ -768,6 +870,7 @@ recomputeSlugsAndOutline(
               outline: outline,
               offsetDelta: rawHtmlChildOffsetDelta(b),
               lineDelta: rawHtmlChildLineDelta(b),
+              beforeHeading: beforeHeading,
             );
         if (identical(updatedInner, pre.blocks)) {
           return b;
@@ -782,6 +885,24 @@ recomputeSlugsAndOutline(
     };
     return identical(rebuilt, b) ? b : carryRunAttachment(b, rebuilt);
   }
+
+  visitBlock = (MarkdownBlockNode b) {
+    final List<AbsorbedHeading>? held = absorbedHeadingsOf(b);
+    if (held == null) {
+      return visitLists(b);
+    }
+    absorbs = true;
+    final HtmlRunAttachment attachment = htmlRunAttachmentOf(b)!;
+    absorbed.enter(attachment, 0);
+    final MarkdownBlockNode rebuilt = visitLists(b);
+    final List<AbsorbedHeading> numbered = absorbed.leave();
+    return identical(numbered, held)
+        ? rebuilt
+        : attachHtmlRunAttachment(
+            rebuilt,
+            attachment.withAbsorbedHeadings(numbered),
+          );
+  };
 
   final List<MarkdownBlockNode> updated = _visitBlockList(blocks, visitBlock);
   assert(
@@ -1135,6 +1256,12 @@ final class _EveryHeadingWalk {
           return false;
         }
         continue;
+      }
+      for (final AbsorbedHeading held
+          in absorbedHeadingsOf(b) ?? const <AbsorbedHeading>[]) {
+        if (!predicate(held.heading)) {
+          return false;
+        }
       }
       if (!holdsChildBlockLists(b)) {
         continue;

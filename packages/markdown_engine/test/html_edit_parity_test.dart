@@ -1056,6 +1056,92 @@ void main() {
     );
   });
 
+  group('A heading inline content takes in is numbered among the others', () {
+    // Mutations: in `_absorbHeadings`, record no heading; in
+    // `IncrementalMarkdownParser`, leave `absorbsHeadings` out of
+    // `headingsChanged`.
+    for (final (String name, String open, String close)
+        in <(String, String, String)>[
+          ('a summary', '<details><summary>', '</summary></details>'),
+          ('a caption', '<figure><figcaption>', '</figcaption></figure>'),
+          ('a term', '<dl><dt>', '</dt><dd>d</dd></dl>'),
+          ('preformatted text', 'a<pre>', '</pre>'),
+        ]) {
+      const String inner = '# a\n\n> # a\n\n# a';
+      test('in $name', () {
+        final String source = '# a\n\n$open\n\n$inner\n\n$close\n\n# a\n';
+        final int at = source.indexOf(inner);
+        for (final _Edit edit in <_Edit>[
+          _edit(source.length, 0, 'z'),
+          _edit(3, 0, 'b'),
+          _edit(0, 3, 'z'),
+          _edit(at + 3, 0, 'b'),
+          _edit(at + inner.length, 0, 'b'),
+          _edit(at, 5, ''),
+          _edit(at, 0, '# a\n\n'),
+          _edit(source.indexOf(close), 0, '<h2>a</h2>\n\n'),
+        ]) {
+          final MarkdownDocument edited = _expectEdits(source, <_Edit>[
+            edit,
+            _edit(0, 0, '# a\n\n'),
+            _edit(0, 5, ''),
+          ], _options());
+          final List<String?> anchors = RegExp('id="([^"]*)"')
+              .allMatches(edited.toHtml())
+              .map((RegExpMatch match) => match[1])
+              .toList();
+          expect(anchors.toSet(), hasLength(anchors.length));
+        }
+        _expectStreamed(source, _options());
+      });
+    }
+
+    // Mutations: the two above.
+    test('in a summary left open', () {
+      const String source = '<details><summary>\n\n# a\n\n# a';
+      final MarkdownDocument edited = _expectEdits(source, <_Edit>[
+        _edit(source.length, 0, '!'),
+      ], _options());
+      expect(edited.toHtml(), contains('id="user-content-a-1"'));
+      _expectStreamed(source, _options());
+    });
+
+    // Mutation: in `_AbsorbedHeadingWalk.visitBefore`, visit none.
+    test('in the order of the source', () {
+      const String source =
+          '<details>\n\n# a\n\n<summary>\n\n# a\n\n</summary>\n\n# a\n';
+      final MarkdownDocument edited = _expectEdits(source, <_Edit>[
+        _edit(source.length, 0, '\nz'),
+      ], _options());
+      expect(
+        RegExp(
+          'user-content-([^"]*)"',
+        ).allMatches(edited.toHtml()).map((RegExpMatch match) => match[1]),
+        <String>['a', 'a-1', 'a-2'],
+      );
+      expect(
+        edited.outline.map((MarkdownOutlineItem item) => item.slug),
+        <String>['a', 'a-2'],
+      );
+    });
+
+    // Mutation: in `_absorbHeadings`, pass over a heading with a tree of its
+    // own without setting `_absorbsHeadings`.
+    test('where an edit before it opens the element that takes it in', () {
+      _expectEdits('<details\n\n# a\n\na<summary>\n# a', <_Edit>[
+        _edit(9, 0, '>'),
+      ], _options(blockDepth: 2, inlineDepth: 1));
+    });
+
+    // Mutation: in `_feedMarkdownStartTag`, leave `droppedHeadings` unset.
+    test('and one a depth bound drops is not', () {
+      const String source = '<table>\n\nt\n: # a\n# a';
+      _expectEdits(source, <_Edit>[
+        _edit(source.length, 0, '\n'),
+      ], _options(blockDepth: 1));
+    });
+  });
+
   group('A definition that starts with an HTML tag is read as HTML', () {
     // Mutation: in `_parseDefinitionBody`, leave `_anyHoldsHtmlBlock` as it
     // is.

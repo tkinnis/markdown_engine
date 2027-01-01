@@ -1480,6 +1480,11 @@ final class HtmlInheritedContext {
   );
 }
 
+/// A Markdown heading whose place in a document is inside the inline content
+/// an HTML element of a run converts to, such as a `<summary>`, and where it
+/// started in the source the run was read from.
+typedef AbsorbedHeading = ({int startOffset, HeadingNode heading});
+
 /// Instance-keyed placement binding connecting a fold-layer block node to its
 /// HTML run tree, child-index paths, and source-order part lookup.
 @immutable
@@ -1493,6 +1498,7 @@ final class HtmlRunAttachment {
     List<({SourceSpan span, List<int> path})>? partToPath,
     HtmlRunPartPaths? partPaths,
     this.headingBindings,
+    this.absorbedHeadings,
     this.splitGroup,
     this.offsetDelta = 0,
     this.lineDelta = 0,
@@ -1534,6 +1540,12 @@ final class HtmlRunAttachment {
   /// nodes, whose bindings live on their `HtmlFoldRunTree`.
   final List<({Object element, List<int> path})>? headingBindings;
 
+  /// The Markdown headings below the node that no child list of it holds, in
+  /// source order; `null` without one. The export writes them from
+  /// [runTree], each with the slug it has here: every walk that numbers
+  /// headings visits them where they stand in the source.
+  final List<AbsorbedHeading>? absorbedHeadings;
+
   /// On the first of the blocks one open block split into, the group they
   /// are ([FoldSplitGroup]). Every copy of the block carries it, as it does
   /// the rest of the binding, so a moved or rebuilt block still names it.
@@ -1550,6 +1562,7 @@ final class HtmlRunAttachment {
     }
     return _with(
       splitGroup,
+      absorbedHeadings,
       offsetDelta + addOffsetDelta,
       lineDelta + addLineDelta,
     );
@@ -1557,10 +1570,15 @@ final class HtmlRunAttachment {
 
   /// Returns a copy that starts [group].
   HtmlRunAttachment withSplitGroup(FoldSplitGroup group) =>
-      _with(group, offsetDelta, lineDelta);
+      _with(group, absorbedHeadings, offsetDelta, lineDelta);
+
+  /// Returns a copy that holds [headings] as its [absorbedHeadings].
+  HtmlRunAttachment withAbsorbedHeadings(List<AbsorbedHeading> headings) =>
+      _with(splitGroup, headings, offsetDelta, lineDelta);
 
   HtmlRunAttachment _with(
     FoldSplitGroup? splitGroup,
+    List<AbsorbedHeading>? absorbedHeadings,
     int offsetDelta,
     int lineDelta,
   ) => HtmlRunAttachment(
@@ -1572,6 +1590,7 @@ final class HtmlRunAttachment {
     partToPath: _partToPath,
     partPaths: _partPaths,
     headingBindings: headingBindings,
+    absorbedHeadings: absorbedHeadings,
     splitGroup: splitGroup,
     offsetDelta: offsetDelta,
     lineDelta: lineDelta,
@@ -2025,9 +2044,16 @@ T carryRunAttachment<T extends MarkdownBlockNode>(
   return ctx == null ? carried : attachHtmlInheritedContext(carried, ctx);
 }
 
+/// Package-internal: the headings below [block] that no child list of it
+/// holds ([HtmlRunAttachment.absorbedHeadings]).
+@pragma('vm:prefer-inline')
+List<AbsorbedHeading>? absorbedHeadingsOf(MarkdownBlockNode block) =>
+    block._facts?.attachment?.absorbedHeadings;
+
 /// Debug-only verification that every block in [outputBlocks] whose
 /// corresponding block in [inputBlocks] carried an [HtmlRunAttachment] or
-/// [HtmlInheritedContext] preserves that attachment and an equal context.
+/// [HtmlInheritedContext] preserves that attachment, but for the slugs of its
+/// [HtmlRunAttachment.absorbedHeadings], and an equal context.
 bool debugVerifyAttachmentsCarried(
   List<MarkdownBlockNode> inputBlocks,
   List<MarkdownBlockNode> outputBlocks,
@@ -2044,7 +2070,12 @@ bool debugVerifyAttachmentsCarried(
     final MarkdownBlockNode src = inputBlocks[i];
     final MarkdownBlockNode dst = outputBlocks[i];
     final HtmlRunAttachment? srcAtt = htmlRunAttachmentOf(src);
-    if (srcAtt != null && !identical(htmlRunAttachmentOf(dst), srcAtt)) {
+    final HtmlRunAttachment? dstAtt = htmlRunAttachmentOf(dst);
+    if (srcAtt != null &&
+        !identical(dstAtt, srcAtt) &&
+        (srcAtt.absorbedHeadings == null ||
+            !identical(dstAtt?.runTree, srcAtt.runTree) ||
+            !identical(dstAtt?._partPaths, srcAtt._partPaths))) {
       return false;
     }
     final HtmlInheritedContext? srcCtx = htmlInheritedContextOf(src);

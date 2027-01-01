@@ -624,6 +624,8 @@ void main() {
         List<MarkdownBlockNode> blocks,
         bool restOmitted,
         List<({HtmlElement element, List<int> path})> headingBindings,
+        List<AbsorbedHeading> absorbedHeadings,
+        bool absorbsHeadings,
         Map<List<MarkdownBlockNode>, KnownChildEnds>? childEnds,
         int inlines,
         bool holdsIds,

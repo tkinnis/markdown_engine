@@ -1052,11 +1052,13 @@ final class _HtmlRenderState {
 
   /// The Markdown headings the run nodes `blocks[start .. end)` hold as
   /// parts, keyed by where each started when the run was folded: a node
-  /// that stands for its heading whole, and each heading its attachment's
-  /// part-to-path index reaches. The tree records each part as the block it
-  /// folded, whose wrappers the tree writes itself; a heading's slug is the
-  /// one fact of a part that a rebuild after the fold changes (the slug
-  /// recompute), so a heading is written with the slug the run holds.
+  /// that stands for its heading whole, each heading its attachment's
+  /// part-to-path index reaches, and each one an element took into its
+  /// inline content ([HtmlRunAttachment.absorbedHeadings]). The tree records
+  /// each part as the block it folded, whose wrappers the tree writes itself;
+  /// a heading's slug is the one fact of a part that a rebuild after the fold
+  /// changes (the slug recompute), so a heading is written with the slug the
+  /// run holds.
   /// Null when the nodes hold no heading part.
   Map<int, HeadingNode>? _foldRunHeadings(
     List<MarkdownBlockNode> blocks,
@@ -1088,6 +1090,10 @@ final class _HtmlRenderState {
         (headings ??= <int, HeadingNode>{})[node.span.startOffset -
                 att.offsetDelta] =
             node;
+      }
+      for (final AbsorbedHeading held
+          in att.absorbedHeadings ?? const <AbsorbedHeading>[]) {
+        (headings ??= <int, HeadingNode>{})[held.startOffset] = held.heading;
       }
       // A part a heading the run converted holds, or one of its Markdown
       // headings, is found through the paths; with neither, none is walked.

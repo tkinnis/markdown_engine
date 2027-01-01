@@ -4103,6 +4103,67 @@ final class _HtmlAstBuilder {
   /// heading binding paths.
   Map<Object, HtmlElement>? _headingElementByIdentity;
 
+  /// In a fold conversion, the Markdown headings that stand inside an element
+  /// whose content converts to inlines, in the conversion's order.
+  final List<AbsorbedHeading> _absorbedHeadings = <AbsorbedHeading>[];
+
+  /// Whether such an element held a heading element, Markdown's or HTML's:
+  /// the resolution of the Markdown layer numbered it among the headings,
+  /// where the document the run makes may hold no heading for it.
+  bool _absorbsHeadings = false;
+
+  /// Records the heading elements inside [element], whose content converts to
+  /// inlines, in a fold conversion. A heading with a tree of its own is
+  /// written from that, without an anchor.
+  void _absorbHeadings(HtmlElement element) {
+    if (!_fold) {
+      return;
+    }
+    void block(MarkdownBlockNode node, int offsetDelta, int lineDelta) {
+      if (node is HeadingNode) {
+        _absorbsHeadings = true;
+        _absorbedHeadings.add((
+          startOffset: node.span.startOffset + offsetDelta,
+          heading: node,
+        ));
+      } else if (holdsChildBlockLists(node)) {
+        forEachChildBlockListWithDeltas(node, offsetDelta, lineDelta, (
+          List<MarkdownBlockNode> children,
+          int childOffsetDelta,
+          int childLineDelta,
+        ) {
+          for (final MarkdownBlockNode child in children) {
+            block(child, childOffsetDelta, childLineDelta);
+          }
+        });
+      }
+    }
+
+    void walk(List<HtmlNode> nodes) {
+      for (final HtmlNode node in nodes) {
+        if (node is! HtmlElement) {
+          continue;
+        }
+        final MarkdownBlockNode? whole = _wholeMarkdownBlockOf(node);
+        if (whole != null) {
+          block(whole, 0, 0);
+          continue;
+        }
+        if (_isHeadingTagId(node.tagId)) {
+          _absorbsHeadings = true;
+        }
+        walk(node.children);
+      }
+    }
+
+    walk(element.children);
+    if (_absorbsHeadings) {
+      // A memo does not replay the record, so the unit converts again.
+      _unitHasHeadings = true;
+      _stretchHeadings = true;
+    }
+  }
+
   /// Memoizes whether a non-block [HtmlElement] contains a structural block
   /// descendant so distribution checks stay linear.
   Map<HtmlElement, bool>? _containsBlockCache;
@@ -9049,6 +9110,7 @@ final class _HtmlAstBuilder {
     }
 
     if (tag == 'pre') {
+      _absorbHeadings(elem);
       // Under resolveHtml the sanitizer has dropped `class` while retaining
       // `lang`, so `_extractPreLanguage` reads `<pre lang="...">` there and
       // `language-`/`lang-` classes before `lang` when `resolveHtml` is false.
@@ -9564,6 +9626,7 @@ final class _HtmlAstBuilder {
         _beginInlines(span);
         summaryInlines = _buildNormalizedInlines(child.children);
         _endInlines();
+        _absorbHeadings(child);
       } else if (foundSummary) {
         afterSummary.add(child);
       } else {
@@ -9647,6 +9710,7 @@ final class _HtmlAstBuilder {
       _beginInlines(span);
       captionInlines = _buildNormalizedInlines(captionElement.children);
       _endInlines();
+      _absorbHeadings(captionElement);
     }
     final List<MarkdownBlockNode> blocksAfter = afterCaption.isEmpty
         ? emptyFrozenBlockList
@@ -10434,6 +10498,7 @@ final class _HtmlAstBuilder {
               holder: termGroupSpan,
             );
             _endInlines();
+            _absorbHeadings(child);
             continue;
           }
           if (childTag == 'dd') {
@@ -17529,8 +17594,9 @@ final class HtmlTree {
 
   /// The kinds of element the builder created while building the tree, one
   /// bit each: [listElements], [imageElements], [footnoteSectionNodes] and
-  /// [footnoteBackrefs]; 0 when it created none. A clear bit says the tree
-  /// holds no element of that kind, since every other node of a tree is the
+  /// [footnoteBackrefs], with [droppedHeadings] for those it did not; 0 when
+  /// it created none. A clear bit says the tree holds no element of that kind,
+  /// since every other node of a tree is the
   /// builder's element or a copy of one; a set bit says only that the builder
   /// created one, which a filter may have removed since.
   final int elementKinds;
@@ -17549,6 +17615,10 @@ final class HtmlTree {
   /// definition: an element that stands for them, or the definition's last
   /// paragraph.
   static const int footnoteBackrefs = 1 << 3;
+
+  /// The bit of [elementKinds] for a Markdown block that holds a heading and
+  /// has no element, its tag past a depth bound or out of place.
+  static const int droppedHeadings = 1 << 4;
 
   /// Whether [sanitizeHtmlTree] unwrapped or removed an element, or dropped
   /// the marker of a tag it unwraps, when it made this tree; `false` for a
@@ -18569,14 +18639,6 @@ String _serializeResolvedHtmlNodes(
   int foreignDepth = 0;
   int anchorDepth = inAnchor ? 1 : 0;
 
-  bool isHeadingTagId(int tagId) =>
-      tagId == _HtmlTag.h1.index ||
-      tagId == _HtmlTag.h2.index ||
-      tagId == _HtmlTag.h3.index ||
-      tagId == _HtmlTag.h4.index ||
-      tagId == _HtmlTag.h5.index ||
-      tagId == _HtmlTag.h6.index;
-
   bool isWholeDisplayMathContainerTagId(int tagId) =>
       tagId == _HtmlTag.p.index ||
       tagId == _HtmlTag.div.index ||
@@ -19255,7 +19317,7 @@ String _serializeResolvedHtmlNodes(
           isKeptCaption: isKeptCaption,
           omitId: splitAnchorId != null,
         );
-        if (isHtml && isHeadingTagId(node.tagId) && !emittedIdAttr) {
+        if (isHtml && _isHeadingTagId(node.tagId) && !emittedIdAttr) {
           final HeadingNode? boundHeading = headingByElement?[node];
           final bool hasExplicit =
               boundHeading != null &&
@@ -25934,11 +25996,15 @@ final class HtmlTreeBuilder {
     );
     _lineFeedsToDrop = 0;
     final HtmlElement? inserted = _lastInserted;
-    return inserted != null &&
-            inserted.tagId == tagId &&
-            inserted._isMarkdownOrigin
-        ? inserted
-        : null;
+    if (inserted != null &&
+        inserted.tagId == tagId &&
+        inserted._isMarkdownOrigin) {
+      return inserted;
+    }
+    if (mark != null && blockContainsHeading(mark.block)) {
+      _elementKinds |= HtmlTree.droppedHeadings;
+    }
+    return null;
   }
 
   /// Feeds the end tag [tagId] of a Markdown block at [at].
@@ -27062,6 +27128,15 @@ final int htmlTableDataTagId = _HtmlTag.td.index;
 /// Tag id of `<th>` in [HtmlTreeBuilder], for GFM header table-cell pairing.
 final int htmlTableHeaderTagId = _HtmlTag.th.index;
 
+/// Whether [tagId] is the one of `h1` to `h6`.
+bool _isHeadingTagId(int tagId) =>
+    tagId == _HtmlTag.h1.index ||
+    tagId == _HtmlTag.h2.index ||
+    tagId == _HtmlTag.h3.index ||
+    tagId == _HtmlTag.h4.index ||
+    tagId == _HtmlTag.h5.index ||
+    tagId == _HtmlTag.h6.index;
+
 /// Tag id of `<h1..h6>` in [HtmlTreeBuilder] for [level], clamped to `1..6`.
 int htmlHeadingTagIdOf(int level) => switch (level) {
   <= 1 => _HtmlTag.h1.index,
@@ -27956,6 +28031,8 @@ List<MarkdownInlineNode> foldFeedInlinesOf(List<MarkdownInlineNode> nodes) =>
   List<MarkdownBlockNode> blocks,
   bool restOmitted,
   List<({HtmlElement element, List<int> path})> headingBindings,
+  List<AbsorbedHeading> absorbedHeadings,
+  bool absorbsHeadings,
   Map<List<MarkdownBlockNode>, KnownChildEnds>? childEnds,
   int inlines,
   bool holdsIds,
@@ -28047,6 +28124,8 @@ convertFoldRunTree(
     blocks: frozen,
     restOmitted: builder._stopped,
     headingBindings: builder._collectHeadingBindings(frozen),
+    absorbedHeadings: builder._absorbedHeadings,
+    absorbsHeadings: builder._absorbsHeadings,
     childEnds: builder._childEnds,
     inlines: builder._inlineCount,
     holdsIds: builder._holdsIds,

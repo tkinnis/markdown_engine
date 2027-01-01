@@ -551,6 +551,7 @@ final class HtmlRunIndex {
   const HtmlRunIndex._(
     this.runs, {
     this.convertsHeadings = false,
+    this.absorbsHeadings = false,
     this.snapshots = HtmlFoldSnapshots.empty,
   });
 
@@ -565,10 +566,18 @@ final class HtmlRunIndex {
   bool get isEmpty => runs.isEmpty;
 
   /// Whether a run converted a heading element of its tree to a
-  /// [HeadingNode], or moved a node before its table: no resolution of the
-  /// Markdown layer gave such a heading its slug in the fold layer's order,
-  /// so the fold layer's heading slugs are recomputed in that order.
+  /// [HeadingNode], or moved a node before its table, or [absorbsHeadings]:
+  /// no resolution of the Markdown layer gave such a heading its slug in the
+  /// fold layer's order, so the fold layer's heading slugs are recomputed in
+  /// that order.
   final bool convertsHeadings;
+
+  /// Whether a run took a heading into the inline content of an element, as a
+  /// `<summary>` does ([HtmlRunAttachment.absorbedHeadings]), or dropped one
+  /// whose tag it has no place for. A fold reads such a heading from the
+  /// Markdown layer, which does not hold the slug the document gives it, so an
+  /// edit of the document recomputes the slugs.
+  final bool absorbsHeadings;
 
   /// The fold's snapshots at the boundaries inside its runs, which
   /// incremental parsing resumes the fold from.
@@ -584,6 +593,7 @@ final class HtmlRunIndex {
         List<int>.unmodifiable(<int>[path[0] + count, ...path.skip(1)]);
     return HtmlRunIndex._(
       convertsHeadings: convertsHeadings,
+      absorbsHeadings: absorbsHeadings,
       snapshots: _SnapshotStretch.table(<_SnapshotStretch>[
         _SnapshotStretch(
           snapshots,
@@ -1829,6 +1839,7 @@ final class _HtmlFoldWalk {
   /// Whether a run's conversion bound a heading element of its tree, or moved
   /// a node before its table.
   bool _convertsHeadings = false;
+  bool _absorbsHeadings = false;
 
   /// Whether the walk is currently feeding [FootnoteSectionNode].
   bool _walkingFootnoteSection = false;
@@ -2348,6 +2359,7 @@ final class _HtmlFoldWalk {
           : HtmlRunIndex._(
               List<HtmlFoldRun>.unmodifiable(runs),
               convertsHeadings: previous.convertsHeadings || _convertsHeadings,
+              absorbsHeadings: previous.absorbsHeadings || _absorbsHeadings,
               snapshots: table,
             ),
       foldStart: foldStart,
@@ -2860,6 +2872,8 @@ final class _HtmlFoldWalk {
       List<MarkdownBlockNode> blocks,
       bool restOmitted,
       List<({HtmlElement element, List<int> path})> headingBindings,
+      List<AbsorbedHeading> absorbedHeadings,
+      bool absorbsHeadings,
       Map<List<MarkdownBlockNode>, KnownChildEnds>? childEnds,
       int inlines,
       bool holdsIds,
@@ -2933,7 +2947,14 @@ final class _HtmlFoldWalk {
     _lastExited = null;
     // A node fostered before its table can be a heading, or stand before one,
     // so the source's order is not the order they are drawn in.
+    final bool absorbsHeadings =
+        converted.absorbsHeadings ||
+        tree.elementKinds & HtmlTree.droppedHeadings != 0;
+    if (absorbsHeadings) {
+      _absorbsHeadings = true;
+    }
     if (converted.headingBindings.isNotEmpty ||
+        absorbsHeadings ||
         tree.repairs & HtmlTree.fosteredRepair != 0) {
       _convertsHeadings = true;
     }
@@ -2949,6 +2970,7 @@ final class _HtmlFoldWalk {
         ]),
         lineage: _lineage,
         headingBindings: converted.headingBindings,
+        absorbedHeadings: converted.absorbedHeadings,
         siblings: siblings,
         start: start,
         end: end,
@@ -2990,6 +3012,7 @@ final class _HtmlFoldWalk {
     HtmlElement home, {
     required Object lineage,
     required List<({HtmlElement element, List<int> path})> headingBindings,
+    required List<AbsorbedHeading> absorbedHeadings,
     required List<MarkdownBlockNode> siblings,
     required int start,
     required int end,
@@ -3026,6 +3049,9 @@ final class _HtmlFoldWalk {
         sectionBack = nodes.length - 1 - i;
       }
     }
+    final Map<int, List<AbsorbedHeading>>? absorbed = absorbedHeadings.isEmpty
+        ? null
+        : _absorbedByNode(nodes, absorbedHeadings);
     final List<MarkdownBlockNode> out = <MarkdownBlockNode>[];
     for (int i = 0; i < nodes.length; i++) {
       final MarkdownBlockNode node = nodes[i];
@@ -3057,12 +3083,47 @@ final class _HtmlFoldWalk {
             partIds.holds,
             partIds.holdsHeading,
           ),
+          absorbedHeadings: absorbed?[i],
           footnoteSectionPath: i == nodes.length - 1 ? sectionPath : null,
           footnoteSectionBack: i == nodes.length - 1 ? sectionBack : 0,
         ),
         boundFrom: node,
       );
       out.add(bound);
+    }
+    return out;
+  }
+
+  /// The headings of [absorbed] below each of [nodes], the nodes of one run,
+  /// by its index, in source order: those that start in its span. One that
+  /// starts in none goes with the last node.
+  static Map<int, List<AbsorbedHeading>> _absorbedByNode(
+    List<MarkdownBlockNode> nodes,
+    List<AbsorbedHeading> absorbed,
+  ) {
+    final Map<int, List<AbsorbedHeading>> out = <int, List<AbsorbedHeading>>{};
+    bool holds(int i, AbsorbedHeading held) {
+      final SourceSpan span = nodes[i].span;
+      return span.startOffset <= held.startOffset &&
+          held.startOffset < span.endOffset;
+    }
+
+    // The nodes follow the source, but for those moved before a table, so the
+    // next heading is in the node of the last one or soon after it.
+    int at = 0;
+    for (final AbsorbedHeading held
+        in List<AbsorbedHeading>.of(absorbed)..sort(
+          (AbsorbedHeading a, AbsorbedHeading b) =>
+              a.startOffset.compareTo(b.startOffset),
+        )) {
+      int tried = 0;
+      while (tried < nodes.length && !holds(at, held)) {
+        at = (at + 1) % nodes.length;
+        tried++;
+      }
+      (out[tried == nodes.length ? nodes.length - 1 : at] ??=
+              <AbsorbedHeading>[])
+          .add(held);
     }
     return out;
   }
@@ -3212,6 +3273,7 @@ final class _HtmlFoldWalk {
       // later run's node keeps ([_keptChildrenBelow]).
       runIndex: HtmlRunIndex._(
         convertsHeadings: _convertsHeadings,
+        absorbsHeadings: _absorbsHeadings,
         snapshots: _SnapshotStretch.table(_snapshotStretches),
         List<HtmlFoldRun>.unmodifiable(<HtmlFoldRun>[
           for (final HtmlFoldRun? run in runs) ?run,
