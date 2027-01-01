@@ -65,9 +65,11 @@ final class ReconcileTelemetry {
 /// container's children). Lists pair on the items they
 /// share before any list or item pairs by position, so an unchanged item that
 /// moves to another list keeps its ids, and a list that shares no item with an
-/// unpaired list keeps the id of its positional counterpart. Other unmatched
-/// containers, items, and footnotes pair only on content evidence (shared items
-/// or at least half of child blocks matching by
+/// unpaired list keeps the id of its positional counterpart. A footnote
+/// definition pairs with the previous one of its label, and a block that
+/// differs in the slugs of its headings alone with the block it is otherwise.
+/// Other unmatched containers and items pair only on content evidence (shared
+/// items or at least half of child blocks matching by
 /// [MarkdownBlockNode.contentHash]), keeping the previous logical
 /// [MarkdownBlockNode.blockId] while taking a fresh
 /// [MarkdownBlockNode.contentIdentity] (the materialized node itself); all
@@ -104,6 +106,17 @@ bool _compareBlocksNoHash(
     compareHeadingSlugs: compareHeadingSlugs,
   );
 }
+
+/// Whether [next], which differs from [prev], holds a heading and differs from
+/// it in the slugs of its headings alone.
+bool _differsInSlugsAlone(
+  MarkdownBlockNode prev,
+  MarkdownBlockNode next,
+  ReconcileTelemetry? telemetry,
+) =>
+    prev.runtimeType == next.runtimeType &&
+    blockContainsHeading(next) &&
+    _compareBlocksNoHash(prev, next, telemetry, compareHeadingSlugs: false);
 
 bool _rangeContainsHeading(List<MarkdownBlockNode> list, int start, int end) {
   for (int i = start; i < end; i++) {
@@ -230,16 +243,33 @@ _matchPrefixSuffixHash<T extends MarkdownBlockNode>({
   final int nextLen = nextNodes.length;
   final bool compareSlugs = !deferHeadingSlugCompare;
 
+  // The entry of a pair at the ends of both windows, or [_unmatched]: a pair
+  // equal but for the slugs of its headings, which a heading elsewhere
+  // numbers, is one block that changed.
+  int entryOf(int p, int n) {
+    final T prev = prevNodes[prevStart + p];
+    final T next = nextNodes[n];
+    if (_compareBlocksNoHash(
+      prev,
+      next,
+      telemetry,
+      compareHeadingSlugs: compareSlugs,
+    )) {
+      return prevStart + p;
+    }
+    return compareSlugs && _differsInSlugsAlone(prev, next, telemetry)
+        ? _pairedEntry(prevStart + p)
+        : _unmatched;
+  }
+
   int prefixLen = 0;
   final int minLen = prevLen < nextLen ? prevLen : nextLen;
-  while (prefixLen < minLen &&
-      _compareBlocksNoHash(
-        prevNodes[prevStart + prefixLen],
-        nextNodes[prefixLen],
-        telemetry,
-        compareHeadingSlugs: compareSlugs,
-      )) {
-    matchPrevForNext[prefixLen] = prevStart + prefixLen;
+  while (prefixLen < minLen) {
+    final int entry = entryOf(prefixLen, prefixLen);
+    if (entry == _unmatched) {
+      break;
+    }
+    matchPrevForNext[prefixLen] = entry;
     prevUsed[prefixLen] = 1;
     prefixLen++;
   }
@@ -250,19 +280,19 @@ _matchPrefixSuffixHash<T extends MarkdownBlockNode>({
   // last of both windows the suffix stops at it too.
   while (prevEnd >= prefixLen &&
       nextEnd >= prefixLen &&
-      !(prevEnd == prefixLen && nextEnd == prefixLen && prefixLen < minLen) &&
-      _compareBlocksNoHash(
-        prevNodes[prevStart + prevEnd],
-        nextNodes[nextEnd],
-        telemetry,
-        compareHeadingSlugs: compareSlugs,
-      )) {
-    matchPrevForNext[nextEnd] = prevStart + prevEnd;
+      !(prevEnd == prefixLen && nextEnd == prefixLen && prefixLen < minLen)) {
+    final int entry = entryOf(prevEnd, nextEnd);
+    if (entry == _unmatched) {
+      break;
+    }
+    matchPrevForNext[nextEnd] = entry;
     prevUsed[prevEnd] = 1;
     prevEnd--;
     nextEnd--;
   }
 
+  // Only a heading between the two ends can have given the headings after it
+  // other slugs.
   if (deferHeadingSlugCompare &&
       nextEnd < nextLen - 1 &&
       _rangeContainsHeading(nextNodes, nextEnd + 1, nextLen) &&
@@ -272,25 +302,12 @@ _matchPrefixSuffixHash<T extends MarkdownBlockNode>({
             prevStart + prevEnd + 1,
           ) ||
           _rangeContainsHeading(nextNodes, prefixLen, nextEnd + 1))) {
-    int pVerify = prevLen - 1;
-    int nVerify = nextLen - 1;
-    while (pVerify > prevEnd && nVerify > nextEnd) {
-      if (blockContainsHeading(nextNodes[nVerify]) &&
-          !_compareBlocksNoHash(
-            prevNodes[prevStart + pVerify],
-            nextNodes[nVerify],
-            telemetry,
-          )) {
-        while (prevEnd < pVerify) {
-          prevEnd++;
-          nextEnd++;
-          matchPrevForNext[nextEnd] = -1;
-          prevUsed[prevEnd] = 0;
-        }
-        break;
+    for (int n = nextEnd + 1; n < nextLen; n++) {
+      final int p = matchPrevForNext[n];
+      if (blockContainsHeading(nextNodes[n]) &&
+          !_compareBlocksNoHash(prevNodes[p], nextNodes[n], telemetry)) {
+        matchPrevForNext[n] = _pairedEntry(p);
       }
-      pVerify--;
-      nVerify--;
     }
   }
 
@@ -332,12 +349,17 @@ _matchPrefixSuffixHash<T extends MarkdownBlockNode>({
   return (prefixLen: prefixLen, prevEnd: prevEnd, nextEnd: nextEnd);
 }
 
-/// Marks in a match table produced by [_matchPrefixSuffixHash] the blocks
-/// paired by position by [_pairPositionalGaps]: the entry of a paired next
-/// block holds `-2 - p` for its previous block at absolute index `p`, so an
-/// entry of `-1` alone means unmatched.
+/// The entry of an unmatched next block in a match table produced by
+/// [_matchPrefixSuffixHash].
 const int _unmatched = -1;
 
+/// The entry of a next block paired with the previous block at absolute index
+/// [prev], which it is the changed version of: one that differs in the slugs
+/// of its headings alone, or one [_pairPositionalGaps] paired.
+@pragma('vm:prefer-inline')
+int _pairedEntry(int prev) => -2 - prev;
+
+/// The index [_pairedEntry] holds.
 @pragma('vm:prefer-inline')
 int _pairedPrev(int entry) => -2 - entry;
 
@@ -345,6 +367,15 @@ int _pairedPrev(int entry) => -2 - entry;
 /// to an item of another previous list: it is neither unmatched nor a
 /// neighbour that a positional pair can lean on.
 const int _matchedInAnotherList = -0x7fffffff;
+
+/// The absolute index of the previous block the matcher gave [entry], equal
+/// or paired, or `-1` when it gave none of the same list.
+@pragma('vm:prefer-inline')
+int _partnerOf(int entry) => entry >= 0
+    ? entry
+    : (entry == _unmatched || entry == _matchedInAnotherList
+          ? -1
+          : _pairedPrev(entry));
 
 /// Pairs by position the blocks that [_matchPrefixSuffixHash] left unmatched
 /// in one-to-one gaps.
@@ -355,7 +386,7 @@ const int _matchedInAnotherList = -0x7fffffff;
 /// or both lie before the window, and `(p + 1, n + 1)` are matched to each
 /// other or both lie past it. Only the matcher's own matches serve as
 /// neighbours, so a gap of any other shape stays unmatched. A paired next
-/// entry becomes `-2 - p` (absolute `p`) and the previous block is marked
+/// entry becomes [_pairedEntry] of it and the previous block is marked
 /// used. Footnote sections keep their own reconciliation and never pair here.
 ///
 /// Lists never pair here: an item can move between lists, so every unmatched
@@ -386,7 +417,7 @@ void _pairPositionalGaps<T extends MarkdownBlockNode>({
     if (n == 0) {
       p = 0;
     } else {
-      final int before = matchPrevForNext[n - 1];
+      final int before = _partnerOf(matchPrevForNext[n - 1]);
       if (before < 0) {
         continue;
       }
@@ -399,7 +430,8 @@ void _pairPositionalGaps<T extends MarkdownBlockNode>({
     if (nextAtEnd != (p + 1 == prevLen)) {
       continue;
     }
-    if (!nextAtEnd && matchPrevForNext[n + 1] != prevStart + p + 1) {
+    if (!nextAtEnd &&
+        _partnerOf(matchPrevForNext[n + 1]) != prevStart + p + 1) {
       continue;
     }
     final T prev = prevNodes[prevStart + p];
@@ -420,7 +452,7 @@ void _pairPositionalGaps<T extends MarkdownBlockNode>({
   }
   for (int i = 0; i < pairs.length; i += 2) {
     final int p = pairs[i + 1];
-    matchPrevForNext[pairs[i]] = -2 - (prevStart + p);
+    matchPrevForNext[pairs[i]] = _pairedEntry(prevStart + p);
     prevUsed[p] = 1;
   }
 }
@@ -429,9 +461,10 @@ void _pairPositionalGaps<T extends MarkdownBlockNode>({
 /// paired with by position, with [next]'s content and `contentIdentity`.
 ///
 /// A list is paired with [prev] by the list plan, which reconciles its
-/// items; a container reconciles its children, those of all its cells or
-/// definitions as one list, through [_planChildBlocks]; every nested block left unmatched takes an id from
-/// [allocateId].
+/// items, and a footnote section by its plan, which pairs its definitions by
+/// label; a container reconciles its children, those of all its cells or
+/// definitions as one list, through [_planChildBlocks]; every nested block
+/// left unmatched takes an id from [allocateId].
 MarkdownBlockNode _pairChangedBlock(
   MarkdownBlockNode prev,
   MarkdownBlockNode next,
@@ -474,6 +507,14 @@ MarkdownBlockNode _pairChangedBlock(
       telemetry: telemetry,
     );
     return plans[0]!.materialize(allocateId);
+  }
+  if (prev is FootnoteSectionNode && next is FootnoteSectionNode) {
+    return _planFootnoteSectionReconcile(
+      prev,
+      next,
+      0,
+      telemetry,
+    ).materialize(allocateId);
   }
   return rebindChangedBlock(
     prev,
@@ -1514,23 +1555,10 @@ reconcileFallbackWindow({
             nextDef,
           );
           resolved = rebound as FootnoteDefinitionNode;
-        } else if (carry.isFootnoteLabelCarried(nextDef.label)) {
-          // The same definition, drawn otherwise by the run around it.
+        } else {
           resolved =
               _pairChangedBlock(prevDef, nextDef, allocateFreshId, null)
                   as FootnoteDefinitionNode;
-        } else {
-          final _PendingFootnoteDefReconcile? partial =
-              _tryBuildPartialFootnoteDefPlan(prevDef, nextDef, null);
-          if (partial != null) {
-            resolved = partial.materialize(allocateFreshId);
-          } else {
-            final MarkdownBlockNode rebound = rebindBlockIdsWithAllocator(
-              nextDef,
-              allocateFreshId,
-            );
-            resolved = rebound as FootnoteDefinitionNode;
-          }
         }
       } else {
         final MarkdownBlockNode rebound = rebindBlockIdsWithAllocator(
@@ -2168,7 +2196,8 @@ void _planUnmatchedListReconciliation({
       final Int32List? itemMatches = itemMatchesBySlot[ni];
       assert(nestedPlansBySlot[ni].isEmpty);
       for (int n = 0; n < nextItems.length; n++) {
-        if (matchedOut[n] != null) {
+        if (matchedOut[n] != null ||
+            (itemMatches != null && itemMatches[n] != _unmatched)) {
           continue;
         }
         final ListItemNode candidate = nextItems[n];
@@ -2873,36 +2902,19 @@ final class _PendingFootnoteDefReconcile {
   }
 }
 
-_PendingFootnoteDefReconcile? _tryBuildPartialFootnoteDefPlan(
+/// The plan that pairs [nextDef] with [prevDef], the previous definition of
+/// its label. The label names the definition, so [nextDef] keeps its id
+/// however much of its content changed.
+_PendingFootnoteDefReconcile _planFootnoteDef(
   FootnoteDefinitionNode prevDef,
   FootnoteDefinitionNode nextDef,
   ReconcileTelemetry? telemetry,
-) {
-  final List<MarkdownBlockNode> prevChildren = prevDef.children;
-  final List<MarkdownBlockNode> nextChildren = nextDef.children;
-  final int maxLen = prevChildren.length > nextChildren.length
-      ? prevChildren.length
-      : nextChildren.length;
-  if (maxLen == 0) {
-    return null;
-  }
-  final int shared = _countSharedExactBlocks<MarkdownBlockNode>(
-    prevChildren,
-    nextChildren,
-    null,
-    null,
-    telemetry,
-  );
-  if (shared <= 0 || shared * 2 < maxLen) {
-    return null;
-  }
-  return _PendingFootnoteDefReconcile(
-    prevDef: prevDef,
-    nextDef: nextDef,
-    children: _planChildBlocks(prevChildren, nextChildren, telemetry),
-    telemetry: telemetry,
-  );
-}
+) => _PendingFootnoteDefReconcile(
+  prevDef: prevDef,
+  nextDef: nextDef,
+  children: _planChildBlocks(prevDef.children, nextDef.children, telemetry),
+  telemetry: telemetry,
+);
 
 final class _PendingFootnoteSectionReconcile {
   _PendingFootnoteSectionReconcile({
@@ -3015,7 +3027,7 @@ _PendingFootnoteSectionReconcile _planFootnoteSectionReconcile(
     }
   }
 
-  // Pair remaining cited footnotes of the same label if >= 50% of child blocks match.
+  // Pair the remaining cited footnotes of the same label.
   final Map<String, int> unusedPrevByLabel = <String, int>{};
   for (int p = 0; p < pDefs.length; p++) {
     if (used[p] == 0) {
@@ -3031,12 +3043,8 @@ _PendingFootnoteSectionReconcile _planFootnoteSectionReconcile(
       }
       final int? p = unusedPrevByLabel[nDefs[n].label];
       if (p != null && used[p] == 0) {
-        final _PendingFootnoteDefReconcile? plan =
-            _tryBuildPartialFootnoteDefPlan(pDefs[p], nDefs[n], telemetry);
-        if (plan != null) {
-          used[p] = 1;
-          partialPlans[n] = plan;
-        }
+        used[p] = 1;
+        partialPlans[n] = _planFootnoteDef(pDefs[p], nDefs[n], telemetry);
       }
     }
   }
@@ -3162,11 +3170,7 @@ _PendingDocumentFootnotesPlan _planDocumentFootnotes(
       if (_compareBlocksNoHash(prevDef, nextDef, telemetry)) {
         matchedUncited[i] = prevDef;
       } else {
-        final _PendingFootnoteDefReconcile? partial =
-            _tryBuildPartialFootnoteDefPlan(prevDef, nextDef, telemetry);
-        if (partial != null) {
-          partialUncited[i] = partial;
-        }
+        partialUncited[i] = _planFootnoteDef(prevDef, nextDef, telemetry);
       }
     }
   }

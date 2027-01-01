@@ -12470,7 +12470,8 @@ bool _blockFieldsContentEqual(
         }
         return blocksEq(aPre.fragment.blocks, bPre.fragment.blocks);
       }
-      if (aPre != null &&
+      if (compareHeadingSlugs &&
+          aPre != null &&
           bPre != null &&
           (aPre.hasHeadings || bPre.hasHeadings)) {
         return sameResolvedHtmlHeadingSlugs(aPre.fragment, bPre.fragment);

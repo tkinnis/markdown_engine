@@ -18,6 +18,8 @@ Lockstep patch release aligned with `markdown_engine_flutter` 0.3.1. The public 
 - **Spans of a Definition Whose Inline Element Goes On**: Under `resolveHtml`, a `DefinitionGroup` whose definition leaves an inline element open, such as `<pre><code>`, ends where the definition's last block does. It ended before it.
 - **Anchor of an Edited Heading Split in a Footnote**: Under `resolveHtml`, an edit that gives a footnote a heading with a block tag in it, such as `# <li>z`, keeps the heading's anchor. `MarkdownDocument.footnotes` holds the same definitions as the document's footnote section there too ([#14](https://github.com/tkinnis/markdown_engine/issues/14)).
 - **Empty HTML Element at the End of a Numbered Heading**: Under `resolveHtml`, an empty HTML element in a heading inside a quote or a list is in the HTML after an edit where another heading has the same text. It was lost ([#15](https://github.com/tkinnis/markdown_engine/issues/15)).
+- **Block Ids in an Edited Footnote**: A footnote definition pairs with the previous one of its label however much of it changed, so the blocks inside it keep their `blockId` by the same rule as in any other container. A `<details>` that is a whole footnote took a new one with each character typed in it ([#16](https://github.com/tkinnis/markdown_engine/issues/16)).
+- **Block Ids of Headings Numbered Anew**: A heading, and a block that holds one, keeps its `blockId` when an edit or `reconcileBlockIds` changes nothing of it but the number in an anchor, as where a heading with the same text comes or goes before it.
 
 ## 0.3.0
 

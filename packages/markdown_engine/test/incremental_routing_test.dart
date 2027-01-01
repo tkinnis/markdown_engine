@@ -1709,8 +1709,8 @@ line2[^a]](https://example.com/i.png)
           );
         }
 
-        // 3. Edit inside [^fn2]'s second paragraph on r2: only [^fn2]'s 4 child blocks hash,
-        // while all 161 prefix blocks preserve r2's blockId and contentIdentity (so only the
+        // 3. Edit inside [^fn2]'s second paragraph on r2: no block hashes, as [^fn2] pairs by
+        // its label and its changed paragraph by its place, while all 161 prefix blocks preserve r2's blockId and contentIdentity (so only the
         // two Step-2 window blocks retain their prior cached hash from Step 2).
         final _EditStep step3 = _replaceFirstEdit(
           src2,
@@ -1725,7 +1725,7 @@ line2[^a]](https://example.com/i.png)
         final (IncrementalParseResult r3, int hashes3) =
             countBlockContentHashComputations(runStep3);
         expect(fellBackToFullParse(r3), isTrue);
-        expect(hashes3, equals(4));
+        expect(hashes3, 0);
         for (int i = 0; i < r3.document.blocks.length - 1; i++) {
           final bool hashedInStep2Window = i == editedIdx || i == editedIdx + 1;
           expect(
@@ -1779,7 +1779,7 @@ line2[^a]](https://example.com/i.png)
         final (IncrementalParseResult r4, int hashes4) =
             countBlockContentHashComputations(runStep4);
         expect(fellBackToFullParse(r4), isTrue);
-        expect(hashes4, equals(4));
+        expect(hashes4, 0);
         for (int i = 0; i < r4.document.blocks.length - 1; i++) {
           expect(hasCachedBlockContentHash(r4.document.blocks[i]), isFalse);
           expect(

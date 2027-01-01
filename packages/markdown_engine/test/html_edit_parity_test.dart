@@ -525,14 +525,14 @@ void main() {
     // Mutation: in `FallbackIdCarryOver.writeFoldView`, carry a node whose
     // Markdown block holds another id.
     test('and keeps it where its Markdown block holds another', () {
-      const String source = '<h2>\n\na\n\na\n# a\n\ny\n\nx[^1]\n\n[^1]: n\n\nz';
-      final _Edit typed = _edit(0, 0, '\n\n# a\n\n');
+      const String source = 'a\nb\n> a\n\n> a\n\na\n\nx[^1]\n\n[^1]: n\n\nz';
+      final _Edit typed = _edit(2, 0, '<details>');
       final MarkdownDocument before = _expectEdits(source, <_Edit>[
         typed,
       ], _options());
       final MarkdownDocument after = _expectEdits(source, <_Edit>[
         typed,
-        _edit(10, 0, '</div>'),
+        _edit(source.length + 9, 0, '</div>'),
       ], _options());
       expect(
         documentMarkdownLayer(before).first.blockId,
@@ -627,8 +627,11 @@ void main() {
         _edit(at + 1, 0, 'y'),
         _edit(at + 2, 0, 'z'),
       ];
-      final List<String> before = _idsOf(
-        _engine.parse(source, options: options).blocks,
+      List<String> idsOf(MarkdownDocument document) => _idsOf(
+        <MarkdownBlockNode>[...document.blocks, ...document.footnotes],
+      );
+      final List<String> before = idsOf(
+        _engine.parse(source, options: options),
       );
       for (int count = 1; count <= edits.length; count++) {
         final MarkdownDocument edited = _expectEdits(
@@ -636,7 +639,7 @@ void main() {
           edits.sublist(0, count),
           options,
         );
-        expect(_idsOf(edited.blocks), before, reason: 'after $count edits');
+        expect(idsOf(edited), before, reason: 'after $count edits');
       }
     }
 
@@ -718,8 +721,75 @@ void main() {
       }
     }
 
-    // Mutation: in `reconcileFallbackWindow`, pair a carried definition whose
-    // content differs on content evidence alone.
+    // Mutation: in `reconcileFallbackWindow`, give the blocks of a definition
+    // none of whose blocks is as it was ids from `allocateFreshId`.
+    for (final (String name, String source) in <(String, String)>[
+      (
+        'a <details> that is a whole footnote',
+        'Text[^1].\n\n[^1]: <details><summary>s</summary>\n\n    body\n\n'
+            '    </details>\n',
+      ),
+      ('a footnote of one paragraph', 'Text[^1].\n\n[^1]: body\n'),
+      ('a footnote no reference names', 'Text.\n\n[^1]: body\n'),
+    ]) {
+      test('typing in $name', () {
+        expectTyped(source, 'body');
+      });
+    }
+
+    // Mutation: in `_matchPrefixSuffixHash`, take a pair that differs in the
+    // slugs of its headings alone as unmatched.
+    group('though an edited heading numbers its anchor anew', () {
+      final MarkdownOptions github = _options().copyWith(
+        headingSlugStyle: MarkdownSlugStyle.github,
+      );
+      for (final (String block, MarkdownOptions options)
+          in <(String, MarkdownOptions)>[
+            ('# a', const MarkdownOptions()),
+            ('> # a', const MarkdownOptions()),
+            ('- # a\n- b', const MarkdownOptions()),
+            ('# a', _options()),
+            ('<h2>a</h2>', _options()),
+            ('<div>\n\n- # a\n\n</div>', _options()),
+            ('<details>\n\n# a\n\n</details>', github),
+          ]) {
+        test('$block, ${options.resolveHtml}', () {
+          final String source = '# ab\n\nz\n\n$block\n\n$block';
+          // Two headings of one text come before the rest, then one.
+          final MarkdownDocument before = _engine.parse(
+            source,
+            options: options,
+          );
+          final MarkdownDocument fewer = _expectEdits(source, <_Edit>[
+            _edit(3, 1, ''),
+          ], options);
+          final MarkdownDocument more = _expectEdits(source, <_Edit>[
+            _edit(3, 1, ''),
+            _edit(3, 0, 'b'),
+          ], options);
+          // The edit reaches the blocks after its own too.
+          final MarkdownDocument wide = _expectEdits(source, <_Edit>[
+            _edit(3, 4, '\n\ny'),
+          ], options);
+          final List<String> rest = _idsOf(before.blocks.sublist(2));
+          expect(_idsOf(fewer.blocks.sublist(2)), rest);
+          expect(_idsOf(more.blocks.sublist(2)), rest);
+          expect(_idsOf(wide.blocks.sublist(2)), rest);
+          expect(
+            _idsOf(
+              reconcileBlockIds(
+                before,
+                _engine.parse(source.replaceRange(3, 4, ''), options: options),
+              ).blocks.sublist(2),
+            ),
+            rest,
+          );
+        });
+      }
+    });
+
+    // Mutation: in `reconcileFallbackWindow`, pair a definition whose content
+    // differs on content evidence alone.
     test('in a footnote an element left open before it reaches', () {
       const String source =
           'Text[^1].\n\nq <b>r</b>\n\n[^1]: <div>\n\n    body\n\n    </div>\n';
@@ -802,11 +872,10 @@ void main() {
   // layer that keeps its ids, inside a run or not.
   test('Blocks outside every run are not read for the ids inside one', () {
     int readsAt(int quotes) {
-      final String source = '${'> # a\n\n' * quotes}<h2>\n\na\n\n# a\n# a';
+      final String above = '> b\n\n' * quotes;
       final (MarkdownDocument _, int reads) = countBlockIdReads(
-        () => _expectEdits(source, <_Edit>[
-          _edit(source.length, 0, 'x'),
-          _edit(source.length + 1, 0, 'y'),
+        () => _expectEdits('$above- a\n\n<div>\n\n> # a\n\n<i>', <_Edit>[
+          _edit(above.length + 4, 0, '\n\na\n\n'),
         ], _options()),
       );
       return reads;
