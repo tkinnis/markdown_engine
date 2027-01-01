@@ -616,6 +616,35 @@ void main() {
     },
   );
 
+  // Mutation: in `reconcileFallbackWindow`, give the blocks of a definition
+  // whose content differs the ids the next document made.
+  testWidgets(
+    'a details block that is a whole footnote stays open as its text is '
+    'edited',
+    (WidgetTester tester) async {
+      Widget buildView(String body) => MarkdownView(
+        'Text[^1].\n\n[^1]: <details><summary>Summary</summary>\n\n'
+        '    $body\n\n    </details>\n',
+        key: const ValueKey<String>('edited-footnote'),
+        options: _htmlOptions,
+        theme: const MarkdownThemeData.light(),
+        padding: EdgeInsets.zero,
+      );
+
+      await _pumpHost(tester, buildView('bod'), width: 400.0);
+      expect(_drawnTexts(tester), isNot(contains('bod')));
+      await tester.tap(find.text('Summary'));
+      await tester.pumpAndSettle();
+      expect(_drawnTexts(tester), contains('bod'));
+
+      for (final String body in <String>['body', 'bodys']) {
+        await _pumpHost(tester, buildView(body), width: 400.0);
+        await tester.pumpAndSettle();
+        expect(_drawnTexts(tester), contains(body));
+      }
+    },
+  );
+
   // Mutation: set `final bool singleItemStartsBranch = false;` in `_buildList`
   // so a 1-item list omits `FirstChildBaselineColumn` and `ValueKey`, dropping
   // the surviving branch when growing to 2 items or shrinking back to 1.
