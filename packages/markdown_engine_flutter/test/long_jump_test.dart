@@ -376,8 +376,8 @@ void main() {
         expect(view.tops().keys.reduce(math.min), inInclusiveRange(700, 760));
       });
 
-      // Mutations: lay the region out in two passes; leave the rows of the
-      // last place in the list.
+      // Mutation: leave out the rule for a region above the laid-out rows,
+      // which then corrects the offset on the way up.
       testWidgets('300 jumps leave the offset as asked, in one pass each', (
         WidgetTester tester,
       ) async {
@@ -895,6 +895,12 @@ void main() {
       expect(find.text('Line 0.'), findsOneWidget);
       expect(scrolls.last.offset, 0);
       expect(debugSliverJumpStarts, 1);
+
+      // To where the other view is.
+      scrolls.last.jumpTo(scrolls.first.offset);
+      await tester.pumpAndSettle();
+      expect(find.text('Line 999.'), findsNWidgets(2));
+      expect(debugSliverJumpStarts, 2);
     });
   });
 

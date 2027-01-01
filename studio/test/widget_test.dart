@@ -1403,8 +1403,8 @@ void _githubPresetTests() {
 /// The presets that show a long document drawn right: what an HTML element
 /// gives several blocks after a background parse, and a list of many items.
 void _largeDocumentPresetTests() {
-  // Mutation: leave out the rule that lays out the last row at the estimated
-  // end (red: a jump to the end stops short of it).
+  // Mutation: walk to a region below the laid-out rows (red: the end moves as
+  // the rows on the way are measured).
   testWidgets('the 500-section preset jumps to its end and back in a frame '
       'each', (WidgetTester tester) async {
     _setDesktopViewport(tester);
