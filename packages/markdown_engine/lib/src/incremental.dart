@@ -646,6 +646,7 @@ final class IncrementalMarkdownParser {
             prevStart: prefixCount,
             prevEnd: suffixStartIdx,
             dirtyBlocks: dirtyBlocks,
+            edit: (oldEnd: normOldEnd, offsetDelta: offsetDelta),
             baseGen: baseGen,
             windowBlockId: windowBlockId,
             dirtyIdPrefix: dirtyIdPrefix,
@@ -748,7 +749,7 @@ final class IncrementalMarkdownParser {
                 prevEnd: prevFoldEnd,
                 nextBlocks: window,
                 initialMaxGen: nextIdGen,
-                inPlaceFromStart: true,
+                edit: (oldEnd: normOldEnd, offsetDelta: offsetDelta),
                 // The previous document's ids are of generations up to
                 // [baseGen], and this edit's of [baseGen] + 1.
                 generationsBelow: nextIdGen > baseGen,
@@ -1956,6 +1957,7 @@ int _commonSuffixLen(String a, String b, int maxSuffix) {
   required int prevStart,
   required int prevEnd,
   required List<MarkdownBlockNode> dirtyBlocks,
+  required WindowEdit edit,
   required int baseGen,
   required String? windowBlockId,
   required String dirtyIdPrefix,
@@ -2025,7 +2027,7 @@ int _commonSuffixLen(String a, String b, int maxSuffix) {
         prevEnd: prevEnd,
         nextBlocks: dirtyBlocks,
         initialMaxGen: dirtyGen,
-        inPlaceFromStart: true,
+        edit: edit,
       );
   assert(
     windowBlockId == null ||

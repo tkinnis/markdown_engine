@@ -226,13 +226,17 @@ bool _bucketContainsEqualItem(
   return false;
 }
 
+/// The edit a window of blocks was parsed for: where it ended in the previous
+/// source, and how far it moved what follows.
+typedef WindowEdit = ({int oldEnd, int offsetDelta});
+
 /// Pairs the nodes of two windows that are equal: those at the start of both,
 /// those at their end, then the rest by content hash.
 ///
-/// With [inPlaceFromStart], for blocks with source offsets of their own, only
-/// nodes that start at one offset pair from the start: one an edit moved
-/// stands at its place from the end, whatever equal one the edit put before
-/// it.
+/// With [edit], for blocks with source offsets of their own, the nodes after
+/// it pair first, each with the one that starts where it was moved to, then
+/// those at the start that did not move: a node keeps its partner whatever
+/// equal one the edit put before it or took away.
 ({int prefixLen, int prevEnd, int nextEnd})
 _matchPrefixSuffixHash<T extends MarkdownBlockNode>({
   required List<T> prevNodes,
@@ -243,7 +247,7 @@ _matchPrefixSuffixHash<T extends MarkdownBlockNode>({
   int? prevLimit,
   Map<int, _IndexBucket>? prebuiltPrevBuckets,
   bool deferHeadingSlugCompare = false,
-  bool inPlaceFromStart = false,
+  WindowEdit? edit,
   required ReconcileTelemetry? telemetry,
 }) {
   final int resolvedPrevLimit = prevLimit ?? prevNodes.length;
@@ -270,12 +274,35 @@ _matchPrefixSuffixHash<T extends MarkdownBlockNode>({
         : _unmatched;
   }
 
+  int prevEnd = prevLen - 1;
+  int nextEnd = nextLen - 1;
+  bool pairEnds() {
+    final int entry = entryOf(prevEnd, nextEnd);
+    if (entry == _unmatched) {
+      return false;
+    }
+    matchPrevForNext[nextEnd] = entry;
+    prevUsed[prevEnd] = 1;
+    prevEnd--;
+    nextEnd--;
+    return true;
+  }
+
+  if (edit != null) {
+    while (prevEnd >= 0 &&
+        nextEnd >= 0 &&
+        prevNodes[prevStart + prevEnd].span.startOffset >= edit.oldEnd &&
+        prevNodes[prevStart + prevEnd].span.startOffset + edit.offsetDelta ==
+            nextNodes[nextEnd].span.startOffset &&
+        pairEnds()) {}
+  }
+
   int prefixLen = 0;
-  final int minLen = prevLen < nextLen ? prevLen : nextLen;
   // Whether the pair after the prefix was compared, and is not equal.
   bool stoppedAtPair = false;
-  while (prefixLen < minLen &&
-      (!inPlaceFromStart ||
+  while (prefixLen <= prevEnd &&
+      prefixLen <= nextEnd &&
+      (edit == null ||
           prevNodes[prevStart + prefixLen].span.startOffset ==
               nextNodes[prefixLen].span.startOffset)) {
     final int entry = entryOf(prefixLen, prefixLen);
@@ -288,22 +315,12 @@ _matchPrefixSuffixHash<T extends MarkdownBlockNode>({
     prefixLen++;
   }
 
-  int prevEnd = prevLen - 1;
-  int nextEnd = nextLen - 1;
   // The pair the prefix stopped at is not compared again: when it is the
   // last of both windows the suffix stops at it too.
   while (prevEnd >= prefixLen &&
       nextEnd >= prefixLen &&
-      !(stoppedAtPair && prevEnd == prefixLen && nextEnd == prefixLen)) {
-    final int entry = entryOf(prevEnd, nextEnd);
-    if (entry == _unmatched) {
-      break;
-    }
-    matchPrevForNext[nextEnd] = entry;
-    prevUsed[prevEnd] = 1;
-    prevEnd--;
-    nextEnd--;
-  }
+      !(stoppedAtPair && prevEnd == prefixLen && nextEnd == prefixLen) &&
+      pairEnds()) {}
 
   // Only a heading between the two ends can have given the headings after it
   // other slugs.
@@ -852,8 +869,8 @@ final class _IdReservationState {
 /// against [nextBlocks] without allocating temporary [MarkdownDocument] wrappers
 /// or `sublist` copies.
 ///
-/// With [inPlaceFromStart], the blocks pair from the start of the slice while
-/// they start where they did ([_matchPrefixSuffixHash]).
+/// With [edit], the one the slice was parsed for, a block it did not reach
+/// pairs with the one at its place ([_matchPrefixSuffixHash]).
 ///
 /// With [generationsBelow], every id [prevBlocks] holds has a generation
 /// below [initialMaxGen] and every id [nextBlocks] holds one at or below
@@ -866,7 +883,7 @@ final class _IdReservationState {
   required int prevEnd,
   required List<MarkdownBlockNode> nextBlocks,
   required int initialMaxGen,
-  bool inPlaceFromStart = false,
+  WindowEdit? edit,
   bool generationsBelow = false,
   Map<List<MarkdownBlockNode>, SharedChildEnds>? sharedEnds,
   Map<List<MarkdownBlockNode>, KnownChildEnds>? knownEnds,
@@ -880,7 +897,7 @@ final class _IdReservationState {
         prevEnd: prevEnd,
         nextBlocks: nextBlocks,
         initialMaxGen: initialMaxGen,
-        inPlaceFromStart: inPlaceFromStart,
+        edit: edit,
         generationsBelow: generationsBelow,
         sharedEnds: sharedEnds,
       ),
@@ -904,7 +921,7 @@ final class _IdReservationState {
         prevUsed: prevUsed,
         prevStart: prevStart,
         prevLimit: prevEnd,
-        inPlaceFromStart: inPlaceFromStart,
+        edit: edit,
         telemetry: null,
       );
   final Map<int, int> listPartners = <int, int>{};
@@ -1476,7 +1493,7 @@ reconcileFallbackWindow({
             nextNodes: winNext,
             matchPrevForNext: matchPrevForNext,
             prevUsed: prevUsed,
-            inPlaceFromStart: true,
+            edit: (oldEnd: carry.normOldEnd, offsetDelta: carry.offsetDelta),
             telemetry: null,
           );
       final Map<int, int> listPartners = <int, int>{};

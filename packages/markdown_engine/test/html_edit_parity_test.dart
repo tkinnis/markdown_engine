@@ -597,6 +597,7 @@ void main() {
         _edit(16, 0, '<p>'),
         _edit(16, 0, '>'),
       ], _options());
+      _expectEdits('a\n=\n\na', <_Edit>[_edit(2, 0, '<h2>')], _options());
     });
 
     // Mutation: in `FallbackIdCarryOver.writeFoldView`, carry a node whose
@@ -865,8 +866,7 @@ void main() {
       }
     });
 
-    // Mutation: in `_matchPrefixSuffixHash`, pair from the start whatever
-    // `inPlaceFromStart` is.
+    // Mutation: in `_matchPrefixSuffixHash`, take `edit` as null.
     group('and not one the edit made equal to it', () {
       for (final (String source, _Edit edit, MarkdownOptions options)
           in <(String, _Edit, MarkdownOptions)>[
@@ -881,6 +881,8 @@ void main() {
               _edit(0, 2, '***<'),
               _options(blockDepth: 3, inlineDepth: 2),
             ),
+            // The edit takes the first of two equal paragraphs away.
+            ('<b>\n\na\n\na', _edit(4, 3, ''), _options()),
           ]) {
         test(Uri.encodeFull(source), () {
           final MarkdownDocument before = _engine.parse(
@@ -902,7 +904,7 @@ void main() {
       ], _options(blockDepth: 2, inlineDepth: 1));
     });
 
-    // Mutation: in `_resolveDirtyWindow`, leave out `inPlaceFromStart`.
+    // Mutation: in `_resolveDirtyWindow`, leave out `edit`.
     test('where an empty one goes on after the edit', () {
       const String source = '<<div></div>\n';
       final MarkdownDocument before = _engine.parse(
@@ -1067,7 +1069,7 @@ void main() {
   // its last definition does.
   test('A definition group ends where its last block does', () {
     final MarkdownDocument document = _engine.parse(
-      'term\n: <pre><code>\n',
+      't\n: <code>\n',
       options: _options(),
     );
     final DefinitionListNode list = document.blocks.first as DefinitionListNode;
@@ -1146,8 +1148,20 @@ void main() {
       );
     });
 
-    // Mutation: in `_absorbHeadings`, pass over a heading with a tree of its
-    // own without setting `_absorbsHeadings`.
+    // Mutation: in `_absorbHeadings`, pass over a heading of HTML without
+    // setting `_absorbsHeadings`.
+    test('and one written in HTML is not', () {
+      const String source =
+          '# a\n\n<details><summary>\n\n<h2>a</h2>\n\n</summary></details>'
+          '\n\n# a';
+      _expectEdits(source, <_Edit>[
+        _edit(3, 0, 'b'),
+        _edit(source.length + 1, 0, '\n\n# a'),
+      ], _options());
+    });
+
+    // Mutations: that of the test above with a depth bound dropping it, and
+    // in `IncrementalMarkdownParser`, the one of the first tests here.
     test('where an edit before it opens the element that takes it in', () {
       _expectEdits('<details\n\n# a\n\na<summary>\n# a', <_Edit>[
         _edit(9, 0, '>'),

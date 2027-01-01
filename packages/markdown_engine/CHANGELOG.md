@@ -24,7 +24,7 @@ Lockstep patch release aligned with `markdown_engine_flutter` 0.3.1. The public 
 - **Footnotes an Inline Element Was Left Open Before**: Under `resolveHtml`, each footnote definition is in `MarkdownDocument.blocks` where an inline element left open above the footnotes is closed in one of them. Those the element still held were missing.
 - **Empty Headings in a Stream**: A heading in a cited footnote takes another anchor when an empty heading streams in after it, as a full parse gives it.
 - **Blocks an Edit Moves**: Under `resolveHtml`, a quote, a list or a footnote an edit moves keeps its own end, and a paragraph written where HTML had split one does not keep the inherited context of that part. An empty block HTML makes at the end of a line is on that line, whether or not another follows.
-- **Block Ids of Equal Blocks**: A block an edit does not reach keeps its `blockId` where the edit puts an equal block before it, and so do the blocks in the cells of a table it does not reach and a footnote section that content comes to follow. Two blocks in a table cell, or a footnote and a list item of a stream, could hold one id.
+- **Block Ids of Equal Blocks**: A block an edit does not reach keeps its `blockId` where the edit puts an equal block before it or takes one away, and so do the blocks in the cells of a table it does not reach and a footnote section that content comes to follow. Two blocks in a table cell, or a footnote and a list item of a stream, could hold one id.
 
 ## 0.3.0
 
