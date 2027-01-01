@@ -1029,17 +1029,47 @@ final class _HtmlRenderState {
   }
 
   /// [recorded], a block as a run's tree records it, with the slug each
-  /// heading it is or holds has in [held] ([_foldRunHeadings]).
+  /// heading it is or holds has in [held] ([_foldRunHeadings]). It is stored
+  /// [offsetDelta] before its place in the source, as a block an HTML block
+  /// holds can be.
   static MarkdownBlockNode _withHeldSlugs(
     MarkdownBlockNode recorded,
-    Map<int, HeadingNode> held,
-  ) => recorded is HeadingNode
-      ? _withHeldSlug(recorded, held[recorded.span.startOffset])
-      : rebuildContainerBlock(
-          recorded,
-          (MarkdownBlockNode child) => _withHeldSlugs(child, held),
-          raw: false,
-        );
+    Map<int, HeadingNode> held, [
+    int offsetDelta = 0,
+  ]) {
+    if (recorded is HeadingNode) {
+      return _withHeldSlug(
+        recorded,
+        held[recorded.span.startOffset + offsetDelta],
+      );
+    }
+    if (recorded is! HtmlBlockNode) {
+      return rebuildContainerBlock(
+        recorded,
+        (MarkdownBlockNode child) => _withHeldSlugs(child, held, offsetDelta),
+        raw: false,
+      );
+    }
+    if (!htmlBlockHoldsHeadings(recorded)) {
+      return recorded;
+    }
+    final ResolvedHtmlFragment fragment = rawPreResolvedHtmlFragment(recorded)!;
+    final int childDelta = offsetDelta + rawHtmlChildOffsetDelta(recorded);
+    return carryRunAttachment(
+      recorded,
+      rebindFrozenHtmlBlock(
+        recorded,
+        preResolved: withResolvedHtmlFragmentBlocks(
+          fragment,
+          freezeFreshList(<MarkdownBlockNode>[
+            for (final MarkdownBlockNode child in fragment.blocks)
+              _withHeldSlugs(child, held, childDelta),
+          ]),
+        ),
+        contentIdentity: null,
+      ),
+    );
+  }
 
   /// [recorded], a heading part as a run's tree records it, with the slug
   /// of [held], the heading the run holds for it. Its inline content, whose

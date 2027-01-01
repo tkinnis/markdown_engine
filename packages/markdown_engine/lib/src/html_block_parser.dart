@@ -17283,8 +17283,10 @@ final class HtmlRunBuilderState {
 
   /// Whether [other] is the same state as this one: the same open elements
   /// ([htmlElementOrigin]) in the same order with the same skipped entries,
-  /// each ending in a text or not as this one's does, the same active
-  /// formatting entries and markers, Markdown containers, modes, pending
+  /// each ending in a text or not as this one's does, and in one with origins
+  /// or not, as a tight item's paragraph after the boundary has no element of
+  /// its own where its text joins such a text, the same active formatting
+  /// entries and markers, Markdown containers, modes, pending
   /// table text and counters, and pending inline content alike. It compares
   /// element identities and kinds, never the tree's contents, so it costs
   /// the depth of the stack and the length of the list of active
@@ -17319,7 +17321,8 @@ final class HtmlRunBuilderState {
             htmlElementOrigin(y.element),
           ) ||
           x.skippedCount != y.skippedCount ||
-          (x.text == null) != (y.text == null)) {
+          (x.text == null) != (y.text == null) ||
+          (x.textOrigins == 0) != (y.textOrigins == 0)) {
         return false;
       }
     }

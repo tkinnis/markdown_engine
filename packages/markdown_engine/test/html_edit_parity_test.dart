@@ -1030,6 +1030,31 @@ void main() {
     }
   });
 
+  // Mutation: in `HtmlRunBuilderState.sameAs`, leave out `textOrigins`.
+  test('An item whose text joins that before it is no block of its own', () {
+    _expectEdits('<select>\n\n<details>y\n\n- z', <_Edit>[
+      _edit(19, 0, '\n\n'),
+    ], _options());
+  });
+
+  // Mutation: in `_rebindMatchedBlockBody`, answer `prev` whatever the blocks
+  // an HTML block gathers are.
+  test('A block inside an HTML block ends where the edit moved its end', () {
+    _expectEdits('><table><td>\n# </table>', <_Edit>[
+      _edit(23, 0, '\n'),
+    ], _options());
+    _expectEdits('[^1]:n<figure>a<l>\n\n[^1]<details>', <_Edit>[
+      _edit(33, 0, '<a>'),
+    ], _options());
+  });
+
+  // Mutation: in `_definitionsAfter`, read from the end of the last block.
+  test('A tag a paragraph ends with is no block before a definition', () {
+    for (final String definition in <String>['[^1]:', '[x]: /u', '*[x]: y']) {
+      _expectStreamed('a<p>\n</n>\n\n$definition', _options());
+    }
+  });
+
   // Mutation: in `_rawTreeMatchesBlock`, match a paragraph whatever context
   // it inherits.
   test('A paragraph is no part HTML split from the one before it', () {
@@ -1130,6 +1155,14 @@ void main() {
       ], _options());
       expect(edited.toHtml(), contains('id="user-content-a-1"'));
       _expectStreamed(source, _options());
+    });
+
+    // Mutation: in `_withHeldSlugs`, answer an HTML block as it is recorded.
+    test('and so is one in an HTML block the run holds whole', () {
+      final MarkdownDocument edited = _expectEdits('<h3>a</h3>>\n\n>', <_Edit>[
+        _edit(14, 0, '<h3>a</h3>'),
+      ], _options());
+      expect(edited.toHtml(), contains('id="user-content-a-1"'));
     });
 
     // Mutation: in `_AbsorbedHeadingWalk.visitBefore`, visit none.

@@ -13277,7 +13277,17 @@ MarkdownBlockNode _rebindMatchedBlockBody(
                   prevSource.fragment,
                   nextSource.fragment,
                 ));
-        if (!hasAttachment && slugsMatch && sameMap && prev.span == next.span) {
+        // The blocks of a run a block gathers have places of their own in the
+        // source, which can differ where the block's does not.
+        final List<MarkdownBlockNode>? gathered = gatheredRunBlocksOf(next);
+        final List<MarkdownBlockNode>? rebound = gathered == null
+            ? null
+            : _rebindMatchedBlockList(prev.resolvedBlocks, gathered);
+        if (!hasAttachment &&
+            slugsMatch &&
+            sameMap &&
+            prev.span == next.span &&
+            (rebound == null || identical(rebound, prev.resolvedBlocks))) {
           return prev;
         }
         if (!sameConfig &&
@@ -13288,12 +13298,11 @@ MarkdownBlockNode _rebindMatchedBlockBody(
         final Object identity = slugsMatch
             ? _handedIdentity(prev, next)
             : next.contentIdentity;
-        final List<MarkdownBlockNode>? gathered = gatheredRunBlocksOf(next);
-        if (gathered != null) {
+        if (rebound != null) {
           return rebindGatheredRunBlocks(
             next,
             blockId: prev.blockId,
-            blocks: _rebindMatchedBlockList(prev.resolvedBlocks, gathered),
+            blocks: rebound,
             contentIdentity: identity,
           );
         }

@@ -6498,7 +6498,9 @@ final class StreamingMarkdownController {
   /// character after it that is not a space, tab or line feed, when
   /// [phase1] took a definition, left nothing out and has text there. Only a
   /// definition, which builds no block of the main body, lies past the last
-  /// block of such a parse. -1 otherwise.
+  /// block of such a parse. That block can end before the raw block it was
+  /// made from does, where HTML split it and dropped what came last. -1
+  /// otherwise.
   static int _definitionsAfter(
     MarkdownBlockNode last,
     int parseStartOff,
@@ -6510,7 +6512,9 @@ final class StreamingMarkdownController {
         phase1.omittedFromOffset >= 0) {
       return -1;
     }
-    final int end = last.span.endOffset - parseStartOff;
+    final int lastEnd = last.span.endOffset;
+    final int rawEnd = phase1.blocks.last.span.endOffset;
+    final int end = (rawEnd > lastEnd ? rawEnd : lastEnd) - parseStartOff;
     for (int i = end < 0 ? 0 : end; i < tailSlice.length; i++) {
       final int cu = tailSlice.codeUnitAt(i);
       if (cu != 0x0A && !isSpaceOrTab(cu)) {
