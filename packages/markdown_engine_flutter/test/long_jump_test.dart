@@ -1178,13 +1178,11 @@ void main() {
     });
 
     // Mutations: step to a block that is not laid out by the offsets of the
-    // laid-out ones alone, which are estimates of their own in every frame;
-    // put row 0 at 0 without a correction when the jump reaches it.
+    // laid-out ones alone, which are estimates of their own in every frame.
     for (final (String name, double Function(int) heights)
         in <(String, double Function(int))>[
           ('a tall first block', _tallFirst),
           ('blocks of mixed heights', _mixed),
-          ('low first blocks', (int block) => block < 50 ? 1 : 400),
         ]) {
       for (final double from in <double>[0, 0.5, 1]) {
         testWidgets('every heading is reached from $from of the extent, over '
@@ -1192,8 +1190,7 @@ void main() {
           final _View view = _View(tester, heights);
           final String source = sourceOf();
           for (int part = 0; part < 1000; part += 10) {
-            // Row 0 is in the region of the jump to part 10.
-            final int kind = (part ~/ 10 + 2) % 3;
+            final int kind = part ~/ 10 % 3;
             await view.close();
             await view.show(text: source);
             await view.jumpTo(view.scroll.position.maxScrollExtent * from);
@@ -1239,6 +1236,30 @@ void main() {
         });
       }
     }
+
+    // Mutation: put row 0 at 0 without a correction when the jump to the
+    // heading reaches it, as in a jump to an offset.
+    testWidgets('a heading below blocks far lower than estimated is reached in '
+        'one frame', (WidgetTester tester) async {
+      final _View view = _View(tester, (int block) => block < 50 ? 1 : 400);
+      await view.show(text: sourceOf());
+      await view.jumpToEnd();
+      // Drops the heights of the low blocks.
+      await view.show(text: sourceOf(), width: 700);
+      await tester.pumpAndSettle();
+      bool? reached;
+      unawaited(
+        view.controller
+            .scrollToAnchor('part-10', duration: Duration.zero)
+            .then((bool value) => reached = value),
+      );
+      await tester.pump();
+      expect(reached, isTrue);
+      expect(
+        tester.getTopLeft(find.text('Part 10')).dy,
+        moreOrLessEquals(0, epsilon: 0.5),
+      );
+    });
 
     // Mutation: leave the locked offset as it was when the held target is
     // found in place.
