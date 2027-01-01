@@ -1192,7 +1192,8 @@ void main() {
           final _View view = _View(tester, heights);
           final String source = sourceOf();
           for (int part = 0; part < 1000; part += 10) {
-            final int kind = part ~/ 10 % 3;
+            // Row 0 is in the region of the jump to part 10.
+            final int kind = (part ~/ 10 + 2) % 3;
             await view.close();
             await view.show(text: source);
             await view.jumpTo(view.scroll.position.maxScrollExtent * from);
