@@ -1403,6 +1403,45 @@ void _githubPresetTests() {
 /// The presets that show a long document drawn right: what an HTML element
 /// gives several blocks after a background parse, and a list of many items.
 void _largeDocumentPresetTests() {
+  // Mutation: leave out the rule that lays out the last row at the estimated
+  // end (red: a jump to the end stops short of it).
+  testWidgets('the 500-section preset jumps to its end and back in a frame '
+      'each', (WidgetTester tester) async {
+    _setDesktopViewport(tester);
+    await tester.pumpWidget(
+      MarkdownStudioApp.fromArgs(const <String>['--preset=stress500']),
+    );
+    await tester.pumpAndSettle();
+    final Finder preview = find.byType(MarkdownView);
+    final ScrollPosition position = tester
+        .state<ScrollableState>(
+          find.descendant(of: preview, matching: find.byType(Scrollable)).first,
+        )
+        .position;
+    // The bar above the preview can wrap and take height from it, so the
+    // content is compared, and not where the scrolling ends.
+    double contentExtent() =>
+        position.maxScrollExtent + position.viewportDimension;
+    final double estimated = contentExtent();
+    position.jumpTo(position.maxScrollExtent);
+    await tester.pump();
+    expect(
+      find.descendant(of: preview, matching: find.text('Checkpoint')),
+      findsOneWidget,
+    );
+    expect(contentExtent(), moreOrLessEquals(estimated, epsilon: 0.01));
+    position.jumpTo(0);
+    await tester.pump();
+    expect(
+      find.descendant(
+        of: preview,
+        matching: find.text('500-Section Virtualization Stress'),
+      ),
+      findsOneWidget,
+    );
+    expect(position.pixels, 0);
+  });
+
   testWidgets('the HTML round blocks preset draws what its source gives after '
       'a background parse', (WidgetTester tester) async {
     _setDesktopViewport(tester);
