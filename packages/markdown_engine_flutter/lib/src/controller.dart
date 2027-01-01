@@ -2833,6 +2833,9 @@ final class MarkdownController extends ChangeNotifier {
       hold.search = null;
       next = _clampToExtents(position, offset - hold.lead);
       if (!position.outOfRange && (next - position.pixels).abs() <= 0.5) {
+        // A list can correct the offset and move its rows with it: the target
+        // is in place, at another offset.
+        _lockedPixels = position.pixels;
         return;
       }
     } else {
