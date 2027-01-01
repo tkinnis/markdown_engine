@@ -494,7 +494,8 @@ void _pairPositionalGaps<T extends MarkdownBlockNode>({
 /// items, and a footnote section by its plan, which pairs its definitions by
 /// label; a container reconciles its children, those of all its cells or
 /// definitions as one list, through [_planChildBlocks]; every nested block
-/// left unmatched takes an id from [allocateId].
+/// left unmatched takes an id from [allocateId]. An HTML block that gathers no
+/// block of a run, as [prev] did, takes an id of its own.
 MarkdownBlockNode _pairChangedBlock(
   MarkdownBlockNode prev,
   MarkdownBlockNode next,
@@ -519,6 +520,11 @@ MarkdownBlockNode _pairChangedBlock(
         contentIdentity: next.contentIdentity,
       ),
     );
+  }
+  if (next is HtmlBlockNode && gatheredRunBlocksOf(prev) != null) {
+    // The blocks [next] holds take ids made from its own, which those [prev]
+    // gathered can have and keep elsewhere in the document.
+    return rebindBlockIdsWithAllocator(next, allocateId);
   }
   final MarkdownBlockNode? leaf = rebindLeafBlockId(next, prev.blockId);
   if (leaf != null) {

@@ -652,6 +652,15 @@ void main() {
       ], _options());
     });
 
+    // Mutation: in `_pairChangedBlock`, pair an HTML block with one that
+    // gathers the blocks of a run.
+    test('where an HTML block held a footnote before the edit', () {
+      const String source = '[^1]\n[^1]:<div>\n<li>';
+      _expectEdits(source, <_Edit>[
+        _edit(source.length, 0, '</li>'),
+      ], _options());
+    });
+
     // Mutation: in `reconcileFallbackWindow`, leave the definitions the ids
     // the blocks of the window were given.
     test('where a definition was written open into the document', () {
