@@ -10230,6 +10230,12 @@ final class _HtmlAstBuilder {
       return SourceSpan.zero;
     }
 
+    // The one of [node] and [last], the group's last node before it, that ends
+    // later: an inline element a definition leaves open stands again after it,
+    // empty, and can end before the definition's own content does.
+    HtmlNode laterEnding(HtmlNode? last, HtmlNode node) =>
+        last != null && last.literalEnd > node.literalEnd ? last : node;
+
     // The last node of the group the `dt` at [termIndex] of [children] opens,
     // as the visit below records it: the last `dd`, or other node that is not
     // white space, before the next `dt`, reading each `div` and shell in
@@ -10253,7 +10259,7 @@ final class _HtmlAstBuilder {
             }
           }
           if (node is! HtmlText || !_isAllCollapsibleWhitespace(node.text)) {
-            last = node;
+            last = laterEnding(last, node);
           }
         }
         return true;
@@ -10409,7 +10415,7 @@ final class _HtmlAstBuilder {
             } else {
               flushPendingBareIntoGroup();
             }
-            groupLastNode = child;
+            groupLastNode = laterEnding(groupLastNode, child);
             final List<MarkdownBlockNode> defBlocks = _convertUnderShells(
               child.children,
               shells,
@@ -10449,7 +10455,7 @@ final class _HtmlAstBuilder {
               currentTerm = emptyFrozenInlineList;
             }
             groupFirstNode ??= child;
-            groupLastNode = child;
+            groupLastNode = laterEnding(groupLastNode, child);
           }
           if (!isWs || currentTerm != null) {
             pendingBare.add(bare);

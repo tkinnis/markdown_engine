@@ -1642,7 +1642,9 @@ final class ReusableBlockInlineResolver {
       );
       return (
         section: blocks.isEmpty ? null : blocks.last as FootnoteSectionNode,
-        footnotes: step.footnotes,
+        footnotes: identical(blocks, step.blocks)
+            ? step.footnotes
+            : footnotesOfSectionIn(step.footnotes, blocks),
         undefinedFootnoteReferences: r._finalizeUndefinedFootnoteRefs(),
         totalTokens: r._totalTokens,
         expandedOutputBytes: r._expandedOutputBytes,
@@ -2686,12 +2688,18 @@ final class _InlineResolver {
     final int headingCount = runIndex.isEmpty
         ? _resolvedHeadingCount
         : (_resolvedHeadingCount == 0 && !runIndex.convertsHeadings ? 0 : -1);
+    final List<MarkdownBlockNode> foldLayer = folded?.blocks ?? markdownLayer;
+    final List<MarkdownBlockNode> blocks = _applyCustomHeadingSlugs(foldLayer);
     return Phase2Result(
-      blocks: _applyCustomHeadingSlugs(folded?.blocks ?? markdownLayer),
+      blocks: blocks,
       markdownLayer: markdownLayer,
       runIndex: runIndex,
       holdsRawHtml: bits,
-      footnotes: footnotes,
+      // The document's blocks hold each cited definition as the runs and the
+      // slug walk rebuilt it.
+      footnotes: identical(blocks, markdownLayer)
+          ? footnotes
+          : footnotesOfSectionIn(footnotes, blocks),
       undefinedFootnoteReferences: _finalizeUndefinedFootnoteRefs(),
       totalTokens: _totalTokens,
       expandedOutputBytes: _expandedOutputBytes,

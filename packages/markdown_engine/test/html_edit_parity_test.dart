@@ -42,11 +42,24 @@ MarkdownOptions _options({
 );
 
 /// Each block of [blocks] on a line of its own, indented under the block that
-/// holds it, with its inherited context.
+/// holds it, with its place in the source, its anchor and its inherited
+/// context.
 String _outline(List<MarkdownBlockNode> blocks) {
   final StringBuffer out = StringBuffer();
-  void write(MarkdownBlockNode block, String indent) {
-    out.write('$indent${block.runtimeType}');
+  void write(
+    MarkdownBlockNode block,
+    String indent,
+    int offsetDelta,
+    int lineDelta,
+  ) {
+    final SourceSpan span = block.span.shift(offsetDelta, lineDelta);
+    out.write(
+      '$indent${block.runtimeType} ${span.startOffset}-${span.endOffset}'
+      ' lines ${span.startLine}-${span.endLine}',
+    );
+    if (block is HeadingNode) {
+      out.write(' anchor ${block.slug}');
+    }
     final HtmlInheritedContext? context = htmlInheritedContextOf(block);
     if (context != null) {
       out.write(
@@ -58,15 +71,19 @@ String _outline(List<MarkdownBlockNode> blocks) {
       );
     }
     out.writeln();
-    for (final List<MarkdownBlockNode> list in childBlockListsOf(block)) {
+    forEachChildBlockListWithDeltas(block, offsetDelta, lineDelta, (
+      List<MarkdownBlockNode> list,
+      int childOffsetDelta,
+      int childLineDelta,
+    ) {
       for (final MarkdownBlockNode child in list) {
-        write(child, '$indent  ');
+        write(child, '$indent  ', childOffsetDelta, childLineDelta);
       }
-    }
+    });
   }
 
   for (final MarkdownBlockNode block in blocks) {
-    write(block, '');
+    write(block, '', 0, 0);
   }
   return out.toString();
 }
@@ -712,6 +729,33 @@ void main() {
       expect(
         _idsOf(edited.blocks),
         _idsOf(_engine.parse(source, options: _options()).blocks),
+      );
+    });
+  });
+
+  group('An edited heading keeps what HTML gave it', () {
+    // Mutation: in `_finishDocument`, give the footnotes the resolver built.
+    test('its anchor, where it is split in a footnote', () {
+      final MarkdownDocument edited = _expectEdits('[^2]\n[^2]:z', <_Edit>[
+        _edit(10, 0, '# <li>'),
+        _edit(17, 0, 'y'),
+      ], _options());
+      expect(edited.outline.single.slug, 'zy');
+      expect(edited.toHtml(), contains('<h1 id="user-content-zy"><li>zy'));
+      final FootnoteSectionNode section =
+          edited.blocks.last as FootnoteSectionNode;
+      expect(edited.footnotes.single, same(section.definitions.single));
+    });
+
+    // Mutation: in `_withHeldSlug`, leave out `carryRunAttachment`.
+    test('an empty element at its end, where its anchor is numbered', () {
+      const String source = '<i>\na\n\n# a\n</i>\n\n># a';
+      final MarkdownDocument edited = _expectEdits(source, <_Edit>[
+        _edit(source.length, 0, '<summary>'),
+      ], _options());
+      expect(
+        edited.toHtml(),
+        contains('<h1 id="user-content-a-1">a<summary></summary></h1>'),
       );
     });
   });

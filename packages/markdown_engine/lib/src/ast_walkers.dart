@@ -618,6 +618,28 @@ MarkdownBlockNode _rebuildDefinitionList(
       : rebindFrozenDefinitionList(list, groups: freezeFreshList(nextGroups));
 }
 
+/// [heading] with [slug] and its other content as it is, a copy when it has
+/// another slug. An [HtmlRunAttachment] stays with [heading]: a caller whose
+/// block stands for it carries that over ([carryRunAttachment]).
+HeadingNode headingWithSlug(HeadingNode heading, String? slug) {
+  if (slug == heading.slug) {
+    return heading;
+  }
+  return carryHeadingSlugText(
+    heading,
+    createFrozenHeadingNode(
+      blockId: heading.blockId,
+      level: heading.level,
+      text: heading.text,
+      slug: slug,
+      explicitId: heading.explicitId,
+      children: heading.children,
+      isSetext: heading.isSetext,
+      span: heading.span,
+    ),
+  );
+}
+
 /// Recomputes deduplicated heading slugs across resolved HTML [blocks] using
 /// [slugGenerator], optionally appending outline entries into [outline]
 /// shifted by ([offsetDelta], [lineDelta]), and notifying [onHeadingRebuilt]
@@ -659,22 +681,7 @@ List<MarkdownBlockNode> recomputeResolvedHtmlBlockSlugs(
             ),
           );
         }
-        if (slug == child.slug) {
-          return child;
-        }
-        return carryHeadingSlugText(
-          child,
-          createFrozenHeadingNode(
-            blockId: child.blockId,
-            level: child.level,
-            text: child.text,
-            slug: slug,
-            explicitId: child.explicitId,
-            children: child.children,
-            isSetext: child.isSetext,
-            span: child.span,
-          ),
-        );
+        return headingWithSlug(child, slug);
       }(),
       HtmlBlockNode() => () {
         if (!htmlBlockHoldsHeadings(child)) {
@@ -746,22 +753,7 @@ recomputeSlugsAndOutline(
             ),
           );
         }
-        if (slug == b.slug) {
-          return b;
-        }
-        return carryHeadingSlugText(
-          b,
-          createFrozenHeadingNode(
-            blockId: b.blockId,
-            level: b.level,
-            text: b.text,
-            slug: slug,
-            explicitId: b.explicitId,
-            children: b.children,
-            isSetext: b.isSetext,
-            span: b.span,
-          ),
-        );
+        return headingWithSlug(b, slug);
       }(),
       HtmlBlockNode() => () {
         if (!htmlBlockHoldsHeadings(b)) {

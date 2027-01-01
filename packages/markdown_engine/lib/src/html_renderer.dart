@@ -3,7 +3,7 @@ import 'dart:typed_data';
 import 'package:meta/meta.dart' show visibleForTesting;
 
 import 'ast.dart';
-import 'ast_walkers.dart' show rebuildContainerBlock;
+import 'ast_walkers.dart' show headingWithSlug, rebuildContainerBlock;
 import 'block_direction.dart' show HtmlDirection, htmlDirectionOfCode;
 import 'budgets.dart';
 import 'entities.dart' show firstGithubControlSite;
@@ -1042,16 +1042,13 @@ final class _HtmlRenderState {
         );
 
   /// [recorded], a heading part as a run's tree records it, with the slug
-  /// of [held], the heading the run holds for it: its inline content is
-  /// the recorded one, whose wrappers the tree writes itself.
+  /// of [held], the heading the run holds for it. Its inline content, whose
+  /// wrappers the tree writes itself, and the tree that content is written
+  /// from are the recorded ones.
   static HeadingNode _withHeldSlug(HeadingNode recorded, HeadingNode? held) =>
-      held == null || held.slug == recorded.slug
+      held == null
       ? recorded
-      : rebindFrozenHeadingNode(
-          held,
-          children: recorded.children,
-          span: recorded.span,
-        );
+      : carryRunAttachment(recorded, headingWithSlug(recorded, held.slug));
 
   /// The Markdown headings the run nodes `blocks[start .. end)` hold as
   /// parts, keyed by where each started when the run was folded: a node
