@@ -3901,6 +3901,9 @@ final class _RenderMarkdownSliverList extends RenderSliverList {
   /// change of the rows advances.
   int _laidOutGeneration = -1;
 
+  /// The height of the viewport in the last finished layout.
+  double _laidOutViewport = 0.0;
+
   /// The row the next layout starts at, with its top at the top of the view.
   int? _nextStart;
 
@@ -4160,7 +4163,13 @@ final class _RenderMarkdownSliverList extends RenderSliverList {
     // mean row by row, would differ from it by a rounding error, and put the
     // last row just outside the view.
     final double total = _estimatedEnd(first, last, firstOffset, end);
-    if (viewEnd >= total - 0.5) {
+    // The end asked for is that of the view as it was last laid out. One that
+    // gets lower in the same frame would stop short of it.
+    final double lowered = math.max(
+      0.0,
+      _laidOutViewport - constraints.viewportMainAxisExtent,
+    );
+    if (viewEnd + lowered >= total - 0.5) {
       if (last < count - 2) {
         _startAtEnd(total, plain);
       }
@@ -4476,6 +4485,7 @@ final class _RenderMarkdownSliverList extends RenderSliverList {
     _laidOutFrom = scrollOffset;
     _laidOutAt = constraints.scrollOffset;
     _laidOutGeneration = _extentCache.generation;
+    _laidOutViewport = constraints.viewportMainAxisExtent;
     _holdsStart = false;
     // Selection reads where kept rows are in this same frame.
     _placeKeptRows();

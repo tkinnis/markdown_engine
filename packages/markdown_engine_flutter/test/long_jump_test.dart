@@ -63,27 +63,32 @@ final class _View {
       <String>[for (int i = 0; i < count; i++) '```\nblock $i\n```']
           .join('\n\n');
 
-  Future<void> show({String? text, double width = 800, double textScale = 1}) =>
-      tester.pumpWidget(
-        MaterialApp(
-          home: MediaQuery(
-            data: MediaQueryData(textScaler: TextScaler.linear(textScale)),
-            child: Align(
-              alignment: Alignment.topLeft,
-              child: SizedBox(
-                width: width,
-                child: MarkdownView(
-                  text ?? source,
-                  controller: controller,
-                  scrollController: scroll,
-                  cacheExtent: cacheExtent,
-                  delegates: _delegates,
-                ),
-              ),
+  Future<void> show({
+    String? text,
+    double width = 800,
+    double? height,
+    double textScale = 1,
+  }) => tester.pumpWidget(
+    MaterialApp(
+      home: MediaQuery(
+        data: MediaQueryData(textScaler: TextScaler.linear(textScale)),
+        child: Align(
+          alignment: Alignment.topLeft,
+          child: SizedBox(
+            width: width,
+            height: height,
+            child: MarkdownView(
+              text ?? source,
+              controller: controller,
+              scrollController: scroll,
+              cacheExtent: cacheExtent,
+              delegates: _delegates,
             ),
           ),
         ),
-      );
+      ),
+    ),
+  );
 
   /// Jumps to [offset] and lays the view out once.
   Future<void> jumpTo(double offset) async {
@@ -371,6 +376,22 @@ void main() {
           }
         });
       }
+
+      // Mutation: take the end for reached only by the height the view has now.
+      testWidgets('a jump to the end in the frame in which the view gets lower '
+          'keeps the end', (WidgetTester tester) async {
+        final _View view = _View(tester, _shrinking, cacheExtent: cacheExtent);
+        await view.show();
+        final double end = view.scroll.position.maxScrollExtent;
+        view.scroll.jumpTo(end);
+        await view.show(height: _viewport - 4);
+        expect(view.scroll.offset, end);
+        expect(view.scroll.position.maxScrollExtent, moreOrLessEquals(end + 4));
+        expect(
+          view.tops()[999]! + _shrinking(999),
+          moreOrLessEquals(_viewport, epsilon: 0.01),
+        );
+      });
 
       // Mutation: ask for the end only of a region below the laid-out rows.
       testWidgets('a jump to the end of a document that is higher than '
