@@ -700,15 +700,19 @@ int _rawFigureCaptionPosition(RawFigureBlock raw) {
   return raw.captionRaw == null ? count : _rawFigureCaptionIndex(raw) ?? count;
 }
 
+/// Whether [raw] can resolve to [prev], a block of a resolution before. A
+/// paragraph or heading under inherited context is a part its raw block's
+/// tags split from it, which no raw block resolves to.
 bool _rawTreeMatchesBlock(RawBlock raw, MarkdownBlockNode prev) {
   switch (raw) {
     case RawFrontmatter():
       return prev is FrontmatterNode &&
           raw.node.frontmatter == prev.frontmatter;
     case RawParagraph():
-      return prev is ParagraphNode;
+      return prev is ParagraphNode && htmlInheritedContextOf(prev) == null;
     case RawHeading():
       return prev is HeadingNode &&
+          htmlInheritedContextOf(prev) == null &&
           raw.level == prev.level &&
           raw.isSetext == prev.isSetext &&
           raw.explicitId == prev.explicitId;

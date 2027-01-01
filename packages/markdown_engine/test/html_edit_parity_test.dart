@@ -983,6 +983,54 @@ void main() {
     });
   });
 
+  // Mutation: in `_spanForLiteralRange`, read the line of an empty block from
+  // where it starts alone.
+  test('An empty block at the end of a quote is on its last line', () {
+    final MarkdownDocument edited = _expectEdits('<b>*\n>a<h2>\n', <_Edit>[
+      _edit(12, 0, '#'),
+    ], _options(blockDepth: 2, inlineDepth: 1));
+    final MarkdownBlockNode quote = edited.blocks[1];
+    expect(quote.span.endLine, 2);
+    expect(childBlockListsOf(quote).single.last.span.endLine, 2);
+  });
+
+  // Mutation: in `_isBlock`, answer `identical(a, b)`.
+  group('A container an edit moves ends where it did', () {
+    for (final (String source, _Edit edit) in <(String, _Edit)>[
+      ('<figure>\n\n>a\n>', _edit(8, 0, '|')),
+      ('l>\n\n>-\n>', _edit(0, 0, '<')),
+      ('ot\n\n>a</y>\n>', _edit(0, 2, '<e>')),
+    ]) {
+      test(Uri.encodeFull(source), () {
+        _expectEdits(source, <_Edit>[edit], _options());
+      });
+    }
+  });
+
+  // Mutation: in `_rawTreeMatchesBlock`, match a paragraph whatever context
+  // it inherits.
+  test('A paragraph is no part HTML split from the one before it', () {
+    _expectEdits('<table>\n\n[<dd>]:', <_Edit>[
+      _edit(14, 0, '\n\n'),
+    ], _options(blockDepth: 1));
+  });
+
+  // Mutation: in `_foldSection`, collect the definitions of no element
+  // inside an inline one.
+  test('The definitions an inline element was left open before are blocks', () {
+    const String source = '<i>[^2]\n[^2]:c<hr>[^1]\n[^1]:';
+    int definitionsOf(MarkdownDocument document) => document.blocks
+        .whereType<FootnoteSectionNode>()
+        .single
+        .definitions
+        .length;
+    expect(definitionsOf(_engine.parse(source, options: _options())), 2);
+    final MarkdownDocument edited = _expectEdits(source, <_Edit>[
+      _edit(source.length, 0, '</i>'),
+    ], _options());
+    expect(definitionsOf(edited), 2);
+  });
+
   // Mutation: in `_headingInputs`, leave out the count of the active texts.
   test('An empty heading numbers the one of a footnote before it', () {
     for (final MarkdownOptions options in <MarkdownOptions>[

@@ -4350,7 +4350,11 @@ final class _HtmlAstBuilder {
         sLine = holder.startLine;
         eLine = holder.endLine;
       } else if (lineOf != null) {
-        sLine = lineOf(start);
+        // A block with no source of its own is on the line of what stands
+        // before it, which it ends with, whether or not a line follows.
+        sLine = lineOf(
+          eOff == start && start > openSpan.startOffset ? start - 1 : start,
+        );
         eLine = eOff > start ? lineOf(eOff - 1) : sLine;
       } else {
         sLine = openSpan.startLine;
@@ -7729,12 +7733,26 @@ final class _HtmlAstBuilder {
       return false;
     }
     for (int i = 0; i < a.length; i++) {
-      if (!identical(a[i], b[i])) {
+      if (!_isBlock(a[i], b[i])) {
         return false;
       }
     }
     return true;
   }
+
+  /// Whether [a] is [b]. The children of a block an edit moved are read at
+  /// their new place each time they are asked for, as other instances of one
+  /// content at one place.
+  static bool _isBlock(MarkdownBlockNode a, MarkdownBlockNode b) =>
+      identical(a, b) ||
+      identical(a.contentIdentity, b.contentIdentity) &&
+          a.blockId == b.blockId &&
+          a.span == b.span &&
+          identical(htmlInheritedContextOf(a), htmlInheritedContextOf(b)) &&
+          identical(
+            htmlRunAttachmentOf(a)?.runTree,
+            htmlRunAttachmentOf(b)?.runTree,
+          );
 
   /// The span of [block]'s node rebuilt from [elem]: [block]'s start, and
   /// the end of [elem]'s content (or of [kept], the last child kept from
@@ -7882,7 +7900,20 @@ final class _HtmlAstBuilder {
     ];
     void collect(List<HtmlNode> nodes) {
       for (final HtmlNode node in nodes) {
-        if (node is! HtmlElement || !node._isMarkdownOrigin) {
+        if (node is! HtmlElement) {
+          continue;
+        }
+        if (!node._isMarkdownOrigin) {
+          // An inline element tree construction opened again around the
+          // definitions, or the list, its wrapper on their content.
+          final HtmlWrapperEntry? entry = _wrapperInfoFor(node).entry;
+          if (entry != null) {
+            _activeWrappers.add(entry);
+          }
+          collect(node.children);
+          if (entry != null) {
+            _activeWrappers.removeLast();
+          }
           continue;
         }
         final _MarkdownBlockMark? childMark = node._blockMark;
@@ -7905,7 +7936,7 @@ final class _HtmlAstBuilder {
     collect(elem.children);
     bool same = definitions.length == own.length;
     for (int i = 0; same && i < own.length; i++) {
-      same = identical(definitions[i], own[i]);
+      same = _isBlock(definitions[i], own[i]);
     }
     final MarkdownBlockNode node = same
         ? section
@@ -8188,7 +8219,7 @@ final class _HtmlAstBuilder {
     _enclosingListOrdered.removeLast();
     bool same = items.length == own.length;
     for (int i = 0; same && i < own.length; i++) {
-      same = identical(items[i], own[i]);
+      same = _isBlock(items[i], own[i]);
     }
     final ListNode node = same
         ? list
