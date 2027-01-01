@@ -480,40 +480,44 @@ void main() {
     });
 
     // Mutation: correct while the animation runs.
-    testWidgets('animated pages from the end to the start each move the view '
-        'by a page', (WidgetTester tester) async {
-      final _View view = _View(tester, _growing);
-      await view.show();
-      await view.jumpToEnd();
-      await tester.pump();
-      int pages = 0;
-      while (view.scroll.offset > 0) {
-        expect(++pages, lessThan(1000));
-        final double page = math.min(480, view.scroll.offset);
-        final Map<int, double> before = view.tops();
-        unawaited(
-          view.scroll.animateTo(
-            view.scroll.offset - page,
-            duration: const Duration(milliseconds: 100),
-            curve: Curves.easeInOut,
-          ),
-        );
-        for (int i = 0; i < 10; i++) {
-          await tester.pump(const Duration(milliseconds: 16));
-          view.expectCovered();
-        }
+    //
+    // With 580 a page reaches row 0 above the view and goes on.
+    for (final double distance in <double>[480, 580]) {
+      testWidgets('animated pages of $distance from the end to the start each '
+          'move the view by a page', (WidgetTester tester) async {
+        final _View view = _View(tester, _growing);
+        await view.show();
+        await view.jumpToEnd();
         await tester.pump();
-        // The last page ends where row 0 comes into view.
-        if ((view.tops()[0] ?? -1) < -0.5) {
-          expect(
-            _View.moved(before, view.tops()),
-            moreOrLessEquals(page, epsilon: 0.5),
-            reason: 'page $pages',
+        int pages = 0;
+        while (view.scroll.offset > 0) {
+          expect(++pages, lessThan(1000));
+          final double page = math.min(distance, view.scroll.offset);
+          final Map<int, double> before = view.tops();
+          unawaited(
+            view.scroll.animateTo(
+              view.scroll.offset - page,
+              duration: const Duration(milliseconds: 100),
+              curve: Curves.easeInOut,
+            ),
           );
+          for (int i = 0; i < 10; i++) {
+            await tester.pump(const Duration(milliseconds: 16));
+            view.expectCovered();
+          }
+          await tester.pump();
+          // The last page ends where row 0 comes into view.
+          if ((view.tops()[0] ?? -1) < -0.5) {
+            expect(
+              _View.moved(before, view.tops()),
+              moreOrLessEquals(page, epsilon: 0.5),
+              reason: 'page $pages',
+            );
+          }
         }
-      }
-      expect(view.tops()[0], 0);
-    });
+        expect(view.tops()[0], 0);
+      });
+    }
   });
 
   group('heights over an edit', () {
@@ -954,11 +958,18 @@ void main() {
     // found in place.
     testWidgets('a place reached by a jump stays the reading place when the '
         'offset is settled at rest', (WidgetTester tester) async {
-      final _View view = _View(tester, _leaping);
+      final _View view = _View(
+        tester,
+        (int block) => switch (block) {
+          < 50 => 20,
+          < 999 => 800,
+          _ => 300,
+        },
+      );
       await view.show(text: sourceOf());
       // The document ends before this block is at the top of the view, where
       // another block is then, so only the jump tells that it is the place.
-      const MarkdownReadingPlace place = MarkdownReadingPlace(blockIndex: 1098);
+      const MarkdownReadingPlace place = MarkdownReadingPlace(blockIndex: 1099);
       unawaited(view.controller.jumpToPlace(place, duration: Duration.zero));
       double? jumpedTo;
       for (int i = 0; i < 20; i++) {
@@ -976,7 +987,7 @@ void main() {
       // ignore: invalid_use_of_protected_member, invalid_use_of_visible_for_testing_member
       view.scroll.position.notifyListeners();
       await tester.pump();
-      expect(reached.blockIndex, 1098);
+      expect(reached.blockIndex, 1099);
       expect(view.controller.readingPlace, reached);
     });
   });
