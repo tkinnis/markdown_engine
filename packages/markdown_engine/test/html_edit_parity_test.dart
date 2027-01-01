@@ -983,6 +983,17 @@ void main() {
     });
   });
 
+  // Mutation: in `_headingInputs`, leave out the count of the active texts.
+  test('An empty heading numbers the one of a footnote before it', () {
+    for (final MarkdownOptions options in <MarkdownOptions>[
+      const MarkdownOptions(),
+      _options(),
+    ]) {
+      _expectStreamed('[^1]\n\n[^1]: #\n\n#', options);
+      _expectStreamed('[^1]\n\n[^1]: # a<h3>\n #', options);
+    }
+  });
+
   // Mutation: in `_appendDefinitionList`, end a group where the last node of
   // its last definition does.
   test('A definition group ends where its last block does', () {

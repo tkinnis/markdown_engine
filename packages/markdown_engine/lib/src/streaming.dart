@@ -3213,10 +3213,13 @@ final class StreamingMarkdownController {
     if (last == null || last.bodyHeadingCount == 0) {
       return 0;
     }
+    // An empty heading has an empty text.
+    final List<String> active = _activeHeadingTexts(effectiveOptions);
     return (
       _settledHeadingTexts,
       _settledHeadingTexts.length,
-      _activeHeadingTexts(effectiveOptions).join('\u0000'),
+      active.length,
+      active.join('\u0000'),
     );
   }
 

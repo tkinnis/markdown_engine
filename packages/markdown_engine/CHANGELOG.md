@@ -20,6 +20,7 @@ Lockstep patch release aligned with `markdown_engine_flutter` 0.3.1. The public 
 - **Empty HTML Element at the End of a Numbered Heading**: Under `resolveHtml`, an empty HTML element in a heading inside a quote or a list is in the HTML after an edit where another heading has the same text. It was lost ([#15](https://github.com/tkinnis/markdown_engine/issues/15)).
 - **Block Ids in an Edited Footnote**: A footnote definition pairs with the previous one of its label however much of it changed, so the blocks inside it keep their `blockId` by the same rule as in any other container. A `<details>` that is a whole footnote took a new one with each character typed in it ([#16](https://github.com/tkinnis/markdown_engine/issues/16)).
 - **Block Ids of Headings Numbered Anew**: A heading, and a block that holds one, keeps its `blockId` when an edit or `reconcileBlockIds` changes nothing of it but the number in an anchor, as where a heading with the same text comes or goes before it.
+- **Empty Headings in a Stream**: A heading in a cited footnote takes another anchor when an empty heading streams in after it, as a full parse gives it.
 - **Block Ids of Equal Blocks**: A block an edit does not reach keeps its `blockId` where the edit puts an equal block before it, and so do the blocks in the cells of a table it does not reach and a footnote section that content comes to follow. Two blocks in a table cell, or a footnote and a list item of a stream, could hold one id.
 
 ## 0.3.0
