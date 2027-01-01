@@ -345,6 +345,19 @@ const List<String> _tags = <String>[
   '</x>',
   '<br>',
   '<hr>',
+  '<dt>',
+  '</dt>',
+  '<b></b>',
+  '<h3>a</h3>',
+  '<summary></summary>',
+  '<figure><figcaption>',
+  '</figcaption></figure>',
+  '<details><summary>s</summary>',
+  '<table><tr><td>',
+  '</td></tr></table>',
+  '<table>',
+  '<pre>',
+  '</pre>',
 ];
 
 const List<String> _blocks = <String>[
@@ -365,6 +378,14 @@ const List<String> _blocks = <String>[
   '**a** `b`',
   'x[^1]\n\n[^1]: n',
   'x[^2]\n\n[^2]:',
+  'a\n===',
+  'x[^1]\n\n[^1]: # a',
+  'x[^1]\n\n[^1]: <details>\n\n    b\n\n    </details>',
+  't\n: a',
+  't\nu\n: a\n\n  b',
+  't\n: # a',
+  't\n: <b>',
+  't\n\n: <div>x</div>',
 ];
 
 const List<String> _separators = <String>['\n\n', '\n\n', '\n\n\n', '\n'];
@@ -1198,51 +1219,78 @@ void main() {
     expect(readsAt(40), few);
   });
 
-  // Mutations: any of those the tests above name for an edit.
+  // Mutations: any of those the tests above name.
   //
-  // Left out, as an edit and a full parse of them can differ for causes of
-  // their own: raw `select`, `pre` and table tags, Markdown definition lists,
-  // and text that leaves a heading's anchor as it is (smart punctuation is
-  // off, as it drops the dashes of `--` from the anchor). A heading whose
-  // anchor, line break or empty tag an edit of another block changes can
-  // differ too, in about one round of thirty thousand.
-  test('Random edits in turn give what a full parse gives', () {
-    final math.Random random = math.Random(11);
+  // Left out, as they differ for causes of their own: the anchors of a
+  // definition no reference names, which the export does not write, and smart
+  // punctuation, which drops the dashes of `--` from an anchor.
+  group('What a full parse gives', () {
     final List<MarkdownOptions> options = <MarkdownOptions>[
       _options(),
       _options(blockDepth: 1),
       _options(blockDepth: 2, inlineDepth: 1),
+      _options(tagSet: MarkdownHtmlTagSet.engine),
+      const MarkdownOptions(smartPunctuation: false),
+      const MarkdownOptions.github(),
     ];
-    for (int round = 0; round < 1500; round++) {
-      final StringBuffer source = StringBuffer(_pick(random, _tags));
+
+    /// A document of a few units, the first a tag or a block.
+    String text(math.Random random) {
+      final StringBuffer source = StringBuffer(
+        random.nextBool() ? _pick(random, _tags) : _unit(random),
+      );
       for (int i = random.nextInt(5); i >= 0; i--) {
         source
           ..write(_pick(random, _separators))
           ..write(_unit(random));
       }
-      // The edits stay before the last paragraph, or reach the end.
-      final String first = random.nextBool() ? '$source' : '$source\n\nz';
-      final MarkdownOptions option = options[round % options.length];
-      int length = source.length;
-      final List<_Edit> edits = <_Edit>[];
-      for (int i = 0; i < 4; i++) {
-        // Half the edits write after the rest, as typing does.
-        final int at = length == 0 || random.nextBool()
-            ? length
-            : random.nextInt(length);
-        final int removed = random.nextBool()
-            ? 0
-            : math.min(length - at, random.nextInt(8));
-        final String insert = switch (random.nextInt(4)) {
-          0 when length > removed => '',
-          1 => _pick(random, _tags),
-          2 => _pick(random, _separators),
-          _ => _unit(random),
-        };
-        edits.add(_edit(at, removed, insert));
-        length += insert.length - removed;
-      }
-      _expectEdits(first, edits, option, reason: 'round $round');
+      return source.toString();
     }
-  }, timeout: const Timeout(Duration(minutes: 2)));
+
+    test('random edits in turn give', () {
+      for (int seed = 0; seed < 2400; seed++) {
+        final math.Random random = math.Random(seed);
+        final String source = text(random);
+        // The edits stay before the last paragraph, or reach the end.
+        final String first = random.nextBool() ? source : '$source\n\nz';
+        int length = source.length;
+        final List<_Edit> edits = <_Edit>[];
+        for (int i = 0; i < 4; i++) {
+          // Half the edits write after the rest, as typing does.
+          final int at = length == 0 || random.nextBool()
+              ? length
+              : random.nextInt(length);
+          final int removed = random.nextBool()
+              ? 0
+              : math.min(length - at, random.nextInt(8));
+          final String insert = switch (random.nextInt(4)) {
+            0 when length > removed => '',
+            1 => _pick(random, _tags),
+            2 => _pick(random, _separators),
+            _ => _unit(random),
+          };
+          edits.add(_edit(at, removed, insert));
+          length += insert.length - removed;
+        }
+        _expectEdits(
+          first,
+          edits,
+          options[seed % options.length],
+          reason: 'seed $seed',
+        );
+      }
+    }, timeout: const Timeout(Duration(minutes: 2)));
+
+    test('random text gives as it streams', () {
+      for (int seed = 0; seed < 600; seed++) {
+        final math.Random random = math.Random(seed);
+        _expectStreamed(
+          text(random),
+          options[seed % options.length],
+          size: const <int>[1, 2, 7][random.nextInt(3)],
+          reason: 'seed $seed',
+        );
+      }
+    }, timeout: const Timeout(Duration(minutes: 2)));
+  });
 }
