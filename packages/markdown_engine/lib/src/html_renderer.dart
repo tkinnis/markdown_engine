@@ -1047,7 +1047,6 @@ final class _HtmlRenderState {
       return rebuildContainerBlock(
         recorded,
         (MarkdownBlockNode child) => _withHeldSlugs(child, held, offsetDelta),
-        raw: false,
       );
     }
     if (!htmlBlockHoldsHeadings(recorded)) {

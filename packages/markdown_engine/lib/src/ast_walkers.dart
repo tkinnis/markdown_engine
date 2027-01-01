@@ -279,13 +279,15 @@ String? resolveHeadingSlug(
   HeadingNode heading,
   MarkdownOptions options,
   HeadingSlugGenerator generator,
-) => headingTakesGeneratedSlug(heading, options)
-    ? generator.generate(headingSlugBaseOf(heading))
-    : fixedHeadingSlug(
-        options,
-        explicitId: heading.explicitId,
-        hasExplicitId: headingHasExplicitId(heading, options),
-      );
+) {
+  return headingTakesGeneratedSlug(heading, options)
+      ? generator.generate(headingSlugBaseOf(heading))
+      : fixedHeadingSlug(
+          options,
+          explicitId: heading.explicitId,
+          hasExplicitId: headingHasExplicitId(heading, options),
+        );
+}
 
 void _walkSettledHeadingTexts(
   MarkdownBlockNode block,
@@ -466,12 +468,9 @@ final class _OutlineCollector {
 
 TableNode _visitTableNode(
   TableNode table,
-  MarkdownBlockNode Function(MarkdownBlockNode) visitChild, {
-  required bool raw,
-}) {
-  final List<List<MarkdownBlockNode>> prevCaptions = raw
-      ? rawTableCaptions(table)
-      : table.captions;
+  MarkdownBlockNode Function(MarkdownBlockNode) visitChild,
+) {
+  final List<List<MarkdownBlockNode>> prevCaptions = table.captions;
   List<List<MarkdownBlockNode>>? nextCaptions;
   for (int c = 0; c < prevCaptions.length; c++) {
     final List<MarkdownBlockNode> cap = prevCaptions[c];
@@ -488,9 +487,7 @@ TableNode _visitTableNode(
     List<TableCellNode>? nextCells;
     for (int i = 0; i < prevCells.length; i++) {
       final TableCellNode cell = prevCells[i];
-      final List<MarkdownBlockNode> prevBlocks = raw
-          ? rawTableCellBlocks(cell)
-          : cell.blocks;
+      final List<MarkdownBlockNode> prevBlocks = cell.blocks;
       if (prevBlocks.isEmpty) {
         continue;
       }
@@ -502,7 +499,7 @@ TableNode _visitTableNode(
         nextCells ??= List<TableCellNode>.of(prevCells);
         nextCells[i] = rebindFrozenTableCell(
           cell,
-          children: raw ? rawTableCellInlines(cell) : cell.children,
+          children: cell.children,
           blocks: visitedBlocks,
         );
       }
@@ -514,10 +511,8 @@ TableNode _visitTableNode(
   }
 
   final ({List<TableCellNode> cells, bool changed}) visitedHeaders =
-      visitCellRow(raw ? rawTableHeaders(table) : table.headers);
-  final List<List<TableCellNode>> prevRows = raw
-      ? rawTableRows(table)
-      : table.rows;
+      visitCellRow(table.headers);
+  final List<List<TableCellNode>> prevRows = table.rows;
   List<List<TableCellNode>>? nextRows;
   for (int r = 0; r < prevRows.length; r++) {
     final ({List<TableCellNode> cells, bool changed}) res = visitCellRow(
@@ -548,15 +543,14 @@ TableNode _visitTableNode(
 /// blocks [visit] returns unchanged. A rebuilt container keeps its id, its
 /// span and the run tree [block] carries.
 ///
-/// The children are read as stored when [raw], which spares a moved
-/// container the copies its shifted spans need, and with the spans the
-/// document gives them otherwise. An [HtmlBlockNode] holds its blocks in a
-/// fragment, whose rebuild the caller owns, so it is returned as it is.
+/// The children are read with the spans the document gives them, which is
+/// what a rebuilt container holds: a moved one keeps its children as they
+/// were stored and the move beside them. An [HtmlBlockNode] holds its blocks
+/// in a fragment, whose rebuild the caller owns, so it is returned as it is.
 MarkdownBlockNode rebuildContainerBlock(
   MarkdownBlockNode block,
-  MarkdownBlockNode Function(MarkdownBlockNode) visit, {
-  required bool raw,
-}) {
+  MarkdownBlockNode Function(MarkdownBlockNode) visit,
+) {
   if (block is HeadingNode ||
       block is HtmlBlockNode ||
       !blockContainsHeading(block)) {
@@ -580,9 +574,9 @@ MarkdownBlockNode rebuildContainerBlock(
     CodeBlockNode() ||
     ThematicBreakNode() ||
     MathBlockNode() => block,
-    TableNode() => _visitTableNode(block, visit, raw: raw),
+    TableNode() => _visitTableNode(block, visit),
     BlockQuoteNode() => rebuiltWith(
-      raw ? rawBlockQuoteChildren(block) : block.children,
+      block.children,
       (List<MarkdownBlockNode> children) => createFrozenBlockQuoteNode(
         blockId: block.blockId,
         children: children,
@@ -590,7 +584,7 @@ MarkdownBlockNode rebuildContainerBlock(
       ),
     ),
     AlertNode() => rebuiltWith(
-      raw ? rawAlertChildren(block) : block.children,
+      block.children,
       (List<MarkdownBlockNode> children) => createFrozenAlertNode(
         blockId: block.blockId,
         kind: block.kind,
@@ -600,45 +594,41 @@ MarkdownBlockNode rebuildContainerBlock(
       ),
     ),
     ListNode() => () {
-      final List<ListItemNode> items = raw ? rawListItems(block) : block.items;
+      final List<ListItemNode> items = block.items;
       final List<ListItemNode> next = _visitEach(items, visit);
       return identical(next, items)
           ? block
           : rebindFrozenListNode(block, items: next);
     }(),
     ListItemNode() => rebuiltWith(
-      raw ? rawListItemChildren(block) : block.children,
+      block.children,
       (List<MarkdownBlockNode> children) =>
           rebindFrozenListItem(block, children: children),
     ),
     DetailsBlockNode() => rebuiltWith(
-      raw ? rawDetailsChildren(block) : block.children,
+      block.children,
       (List<MarkdownBlockNode> children) => rebindFrozenDetailsBlock(
         block,
         children: children,
-        summaryInlines: raw
-            ? rawDetailsSummaryInlines(block)
-            : block.summaryInlines,
+        summaryInlines: block.summaryInlines,
       ),
     ),
     AlignedBlockNode() => rebuiltWith(
-      raw ? rawAlignedChildren(block) : block.children,
+      block.children,
       (List<MarkdownBlockNode> children) =>
           rebindFrozenAlignedBlock(block, children: children),
     ),
     FigureBlockNode() => rebuiltWith(
-      raw ? rawFigureChildren(block) : block.children,
+      block.children,
       (List<MarkdownBlockNode> children) => rebindFrozenFigure(
         block,
         children: children,
-        captionInlines: raw
-            ? rawFigureCaptionInlines(block)
-            : block.captionInlines,
+        captionInlines: block.captionInlines,
       ),
     ),
-    DefinitionListNode() => _rebuildDefinitionList(block, visit, raw: raw),
+    DefinitionListNode() => _rebuildDefinitionList(block, visit),
     FootnoteDefinitionNode() => rebuiltWith(
-      raw ? rawFootnoteDefChildren(block) : block.children,
+      block.children,
       (List<MarkdownBlockNode> children) => createFrozenFootnoteDefinitionNode(
         blockId: block.blockId,
         label: block.label,
@@ -649,9 +639,7 @@ MarkdownBlockNode rebuildContainerBlock(
       ),
     ),
     FootnoteSectionNode() => () {
-      final List<FootnoteDefinitionNode> definitions = raw
-          ? rawFootnoteSectionDefs(block)
-          : block.definitions;
+      final List<FootnoteDefinitionNode> definitions = block.definitions;
       final List<FootnoteDefinitionNode> next = _visitEach(definitions, visit);
       return identical(next, definitions)
           ? block
@@ -667,18 +655,13 @@ MarkdownBlockNode rebuildContainerBlock(
 
 MarkdownBlockNode _rebuildDefinitionList(
   DefinitionListNode list,
-  MarkdownBlockNode Function(MarkdownBlockNode) visit, {
-  required bool raw,
-}) {
-  final List<DefinitionGroup> groups = raw
-      ? rawDefinitionGroups(list)
-      : list.groups;
+  MarkdownBlockNode Function(MarkdownBlockNode) visit,
+) {
+  final List<DefinitionGroup> groups = list.groups;
   List<DefinitionGroup>? nextGroups;
   for (int g = 0; g < groups.length; g++) {
     final DefinitionGroup group = groups[g];
-    final List<List<MarkdownBlockNode>> bodies = raw
-        ? rawDefinitionBodies(group)
-        : group.definitions;
+    final List<List<MarkdownBlockNode>> bodies = group.definitions;
     List<List<MarkdownBlockNode>>? nextBodies;
     for (int b = 0; b < bodies.length; b++) {
       final List<MarkdownBlockNode> next = _visitBlockList(bodies[b], visit);
@@ -691,7 +674,7 @@ MarkdownBlockNode _rebuildDefinitionList(
       nextGroups ??= List<DefinitionGroup>.of(groups);
       nextGroups[g] = rebindFrozenDefinitionGroup(
         group,
-        term: raw ? rawDefinitionTerm(group) : group.term,
+        term: group.term,
         definitions: freezeFreshList(nextBodies),
       );
     }
@@ -741,7 +724,7 @@ List<MarkdownBlockNode> recomputeResolvedHtmlBlockSlugs(
 }) {
   MarkdownBlockNode visitHtmlChild(MarkdownBlockNode child) {
     if (child is! HeadingNode && child is! HtmlBlockNode) {
-      return rebuildContainerBlock(child, visitHtmlChild, raw: true);
+      return rebuildContainerBlock(child, visitHtmlChild);
     }
     final MarkdownBlockNode visitedChild = switch (child) {
       HeadingNode() => () {
@@ -839,7 +822,7 @@ recomputeSlugsAndOutline(
 
   MarkdownBlockNode visitLists(MarkdownBlockNode b) {
     if (b is! HeadingNode && b is! HtmlBlockNode) {
-      return rebuildContainerBlock(b, visitBlock, raw: false);
+      return rebuildContainerBlock(b, visitBlock);
     }
     final MarkdownBlockNode rebuilt = switch (b) {
       HeadingNode() => () {

@@ -1381,6 +1381,18 @@ void main() {
     );
   });
 
+  // Mutation: in `rebuildContainerBlock`, read a quote's blocks as they are
+  // stored.
+  test('The outline follows a heading two edits move', () {
+    final MarkdownDocument edited = _expectEdits(
+      '# <b></b>a\n\n<ul><li>\n\n> # a\n\n</figcaption></figure>',
+      <_Edit>[_edit(0, 6, '# a\n\n'), _edit(50, 0, '>')],
+      _options(),
+    );
+    expect(edited.outline.last.span.startOffset, 21);
+    expect(edited.outline.last.line, 7);
+  });
+
   // Left out, as they differ for causes of their own: the anchors of a
   // definition no reference names, which the export does not write, and smart
   // punctuation, which drops the dashes of `--` from an anchor.

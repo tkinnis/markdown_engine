@@ -7763,7 +7763,7 @@ final class _HtmlAstBuilder {
         );
       }
       if (node is! HtmlBlockNode) {
-        return rebuildContainerBlock(node, walkBlock, raw: false);
+        return rebuildContainerBlock(node, walkBlock);
       }
       final ResolvedHtmlFragment? pre = rawPreResolvedHtmlFragment(node);
       if (pre == null || !pre.hasHeadings) {
@@ -14468,7 +14468,7 @@ rebindCarriedHtmlFragmentHeadings(
         HtmlBlockNode() ||
         FootnoteDefinitionNode() ||
         FootnoteSectionNode() => block,
-        _ => rebuildContainerBlock(block, walkBlock, raw: false),
+        _ => rebuildContainerBlock(block, walkBlock),
       };
     }
     final HeadingNode updated = () {
