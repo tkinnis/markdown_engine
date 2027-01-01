@@ -50,7 +50,11 @@ final class _View {
     codeBlockBuilder: (BuildContext context, CodeBlockNode node) {
       built++;
       final int block = int.parse(node.literal.trim().split(' ').last);
-      return SizedBox(key: ValueKey<int>(block), height: heightOf(block));
+      // The height is asked for again when the width changes.
+      return LayoutBuilder(
+        builder: (BuildContext context, BoxConstraints _) =>
+            SizedBox(key: ValueKey<int>(block), height: heightOf(block)),
+      );
     },
   );
 
@@ -199,8 +203,7 @@ void main() {
         }
       });
 
-      // Mutations: place a row by its estimate at the end too; place the last
-      // row by the mean height in place of its own.
+      // Mutation: place a row by its estimate at the end too.
       testWidgets('a jump to the end of blocks of every height shows the last '
           'one at the bottom in one frame', (WidgetTester tester) async {
         final _View view = _View(tester, _varied, cacheExtent: cacheExtent);
@@ -221,29 +224,81 @@ void main() {
         view.expectCovered();
       });
 
-      // Mutation: leave the rows where they are when they run out before the
-      // estimated end.
-      testWidgets('a jump to just before the end leaves no hole when the last '
-          'blocks are lower than estimated', (WidgetTester tester) async {
+      // Mutation: place the last row by the mean height, and not by its own.
+      testWidgets('a jump to the end builds the last block alone when it fills '
+          'the region', (WidgetTester tester) async {
         final _View view = _View(
           tester,
-          (int block) => block < 950 ? 100 : 20,
+          (int block) => block < 999 ? 60 : 5000,
           cacheExtent: cacheExtent,
         );
         await view.show();
-        await view.jumpTo(
-          view.scroll.position.maxScrollExtent - view.cache - 10,
-        );
+        await view.jumpToEnd();
+        expect(view.built, 1);
         expect(
-          view.built,
-          lessThanOrEqualTo(_View.fits(_viewport + 2 * view.cache, 20) + 2),
+          view.tops()[999]! + 5000,
+          moreOrLessEquals(_viewport, epsilon: 0.01),
         );
-        expect(view.tops().keys, contains(999));
-        view.expectCovered();
-        expect(view.tops()[999]! + 20, greaterThanOrEqualTo(_viewport - 0.01));
       });
 
+      // Mutations: leave the rows where they are when they run out before the
+      // estimated end, inside the region (20) or, with no cache extent,
+      // before it (1).
+      for (final (double last, double fromEnd) in <(double, double)>[
+        (20, 10),
+        (1, 2),
+      ]) {
+        testWidgets('a jump to just before the end leaves no hole when the '
+            'last blocks are $last high', (WidgetTester tester) async {
+          final _View view = _View(
+            tester,
+            (int block) => block < 940 ? 100 : last,
+            cacheExtent: cacheExtent,
+          );
+          await view.show();
+          await view.jumpTo(
+            view.scroll.position.maxScrollExtent - view.cache - fromEnd,
+          );
+          expect(
+            view.built,
+            lessThanOrEqualTo(_View.fits(_viewport + 2 * view.cache, last) + 2),
+          );
+          expect(view.tops().keys.reduce(math.max), greaterThanOrEqualTo(998));
+          view.expectCovered();
+        });
+      }
+
       // Mutation: leave out the rule for a scroll offset of 0.
+      testWidgets('a jump to 0 from just below it shows row 0 when the blocks '
+          'above are higher than estimated', (WidgetTester tester) async {
+        final _View view = _View(tester, _shrinking, cacheExtent: cacheExtent);
+        await view.show();
+        await view.jumpToEnd();
+        // Drops the heights, those of the high first blocks too.
+        await view.show(width: 700);
+        await view.jumpTo(300 + view.cache);
+        expect(view.tops()[0], isNull);
+        await view.jumpTo(0);
+        expect(view.scroll.offset, 0);
+        expect(view.tops()[0], 0);
+        view.expectCovered();
+      });
+
+      // Mutation: place the row that holds the top of the view, and not the
+      // start of the cache region (no difference with no cache extent).
+      testWidgets('a jump to near the start keeps its offset when the blocks '
+          'above are higher than estimated', (WidgetTester tester) async {
+        final _View view = _View(tester, _shrinking, cacheExtent: cacheExtent);
+        await view.show();
+        await view.jumpToEnd();
+        await view.show(width: 700);
+        await view.jumpTo(150 + view.cache);
+        expect(view.scroll.offset, 150 + view.cache);
+        view.expectCovered();
+      });
+
+      // Mutation: leave out the rules for a scroll offset of 0 and for a
+      // region above the laid-out rows.
       for (final double Function(int) heights in <double Function(int)>[
         _growing,
         _shrinking,
@@ -302,8 +357,8 @@ void main() {
         });
       }
 
-      // Mutation: place the row that holds the top of the view, and not the
-      // start of the cache region.
+      // Mutation: place a row by the mean above the laid-out rows too, and
+      // not by what the rows there are taken to be.
       testWidgets('300 jumps leave the offset as asked, in one pass each', (
         WidgetTester tester,
       ) async {
@@ -327,7 +382,9 @@ void main() {
   }
 
   group('at rest after a badly estimated jump', () {
-    // Mutation: correct without waiting for the position to rest.
+    // Mutations: ask for the correction while the position scrolls, which
+    // lays the view out in every frame; correct without waiting for the
+    // position to rest.
     testWidgets('the offset is settled once, and nothing in view moves', (
       WidgetTester tester,
     ) async {
@@ -336,11 +393,14 @@ void main() {
       final double estimated = view.scroll.position.maxScrollExtent;
       view.scroll.jumpTo(estimated);
       final Drag drag = view.scroll.position.drag(DragStartDetails(), () {});
+      await tester.pump();
+      debugResetSliverLayoutCounters();
       for (int i = 0; i < 3; i++) {
         await tester.pump();
       }
       final Map<int, double> before = view.tops();
       expect(debugSliverCorrections, 0);
+      expect(debugSliverLayoutPasses, 0);
       expect(view.scroll.offset, estimated);
 
       drag.cancel();
@@ -408,8 +468,8 @@ void main() {
           view.expectCovered();
         }
         await tester.pump();
-        // The last page ends at row 0, wherever that turns out to be.
-        if (view.tops()[0] == null) {
+        // The last page ends where row 0 comes into view.
+        if ((view.tops()[0] ?? -1) < -0.5) {
           expect(
             _View.moved(before, view.tops()),
             moreOrLessEquals(page, epsilon: 0.5),
@@ -426,13 +486,17 @@ void main() {
         view.source.replaceFirst('block $block\n', 'new block $block\n');
 
     // Mutation: drop every height when the blocks change.
-    testWidgets('an edit above and one below leave the way up measured', (
+    testWidgets('an edit above and one below leave the rows above measured', (
       WidgetTester tester,
     ) async {
-      final _View view = _View(tester, _growing, count: 200);
+      final _View view = _View(
+        tester,
+        (int block) => block < 100 ? 30 : 400,
+        count: 200,
+      );
       await view.show();
       await view.walkToEnd();
-      await view.jumpTo(view.scroll.offset / 2);
+      await view.jumpTo(view.scroll.offset * 0.7);
       final Map<int, double> before = view.tops();
       await view.show(text: '${edited(view, 3)}\n\n```\nblock 200\n```');
       expect(_View.moved(before, view.tops()), 0);
@@ -472,8 +536,7 @@ void main() {
       );
     });
 
-    // Mutation: start a jump in a layout whose region begins where the last
-    // one's did.
+    // Mutation: start every layout at a row placed by height.
     testWidgets('appends and edits start no jump and build what changed', (
       WidgetTester tester,
     ) async {
@@ -499,80 +562,92 @@ void main() {
     });
   });
 
+  // The settled part of a stream is such a document, with the part still
+  // arriving after it.
+  //
   // Mutation: start a jump in a layout whose region begins where the last
   // one's did.
-  testWidgets('blocks that settle above a reader of a stream leave what is in '
-      'view in place', (WidgetTester tester) async {
-    final StreamingMarkdownController stream = StreamingMarkdownController();
-    final _View view = _View(
-      tester,
-      (int block) => block < 30 ? 60 : 1000.0 + 100 * (block % 3),
-    );
-    addTearDown(stream.dispose);
-    stream.append(
-      '${<String>[for (int i = 0; i < 30; i++) '```\nblock $i\n```'].join('\n\n')}\n\n',
-    );
-    stream.append('```\nblock 30');
-    await tester.pumpWidget(
+  testWidgets('blocks added above a view that stands still past the document '
+      'are measured, not estimated', (WidgetTester tester) async {
+    final ScrollController scroll = ScrollController();
+    addTearDown(scroll.dispose);
+    Future<void> show(int count) => tester.pumpWidget(
       MaterialApp(
-        home: MarkdownView.streaming(
-          controller: stream,
-          scrollController: view.scroll,
-          delegates: view._delegates,
+        home: CustomScrollView(
+          controller: scroll,
+          slivers: <Widget>[
+            SliverMarkdownDocument(
+              document: const MarkdownEngine().parse(
+                <String>[for (int i = 0; i < count; i++) '```\nblock $i\n```']
+                    .join('\n\n'),
+              ),
+              delegates: MarkdownBuilderDelegates(
+                codeBlockBuilder: (BuildContext context, CodeBlockNode node) {
+                  final int block = int.parse(
+                    node.literal.trim().split(' ').last,
+                  );
+                  return SizedBox(height: block < 20 ? 60 : 300);
+                },
+              ),
+            ),
+            const SliverToBoxAdapter(child: SizedBox(height: 3000)),
+          ],
         ),
       ),
     );
-    await tester.pumpAndSettle();
-    await view.jumpToEnd();
-    await tester.pumpAndSettle();
-    await view.jumpTo(view.scroll.offset - 100);
-    for (int block = 31; block < 40; block++) {
-      final Map<int, double> before = view.tops();
-      view.built = 0;
-      debugResetSliverLayoutCounters();
-      stream.append('\n```\n\n```\nblock $block');
-      for (int i = 0; i < 4; i++) {
-        await tester.pump(const Duration(milliseconds: 50));
-      }
-      expect(_View.moved(before, view.tops()), moreOrLessEquals(0));
-      expect(debugSliverJumpStarts, 0);
-      expect(view.built, lessThanOrEqualTo(4));
-      // On into the block that is still open.
-      await view.jumpTo(view.scroll.offset + 1000);
+    await show(20);
+    for (int i = 0; i < 4; i++) {
+      scroll.jumpTo(scroll.offset + 600);
       await tester.pump();
     }
+    final double before = scroll.position.maxScrollExtent;
+    expect(before, moreOrLessEquals(20 * 72 - _gap + 3000 - _viewport));
+    debugResetSliverLayoutCounters();
+    await show(22);
+    expect(
+      scroll.position.maxScrollExtent,
+      moreOrLessEquals(before + 2 * (300 + _gap)),
+    );
+    expect(debugSliverJumpStarts, 0);
   });
 
-  // Mutation: keep the heights when the width changes.
-  testWidgets('the ends are exact after the width and the text scale change', (
-    WidgetTester tester,
-  ) async {
-    final _View view = _View(tester, _varied);
+  // Mutations: keep the heights when the width changes, and when the render
+  // context does.
+  testWidgets('the width and the text scale change what the heights are '
+      'estimated from, and the ends stay exact', (WidgetTester tester) async {
+    double height = 60;
+    final _View view = _View(tester, (_) => height);
     await view.show();
     await view.jumpTo(40000);
-    for (final (double width, double textScale, double factor)
-        in <(double, double, double)>[(500, 1, 3), (500, 2, 0.5)]) {
-      view.heightOf = (int block) => factor * _varied(block);
+    for (final (double width, double textScale, double next)
+        in <(double, double, double)>[(500, 1, 180), (500, 2, 30)]) {
+      height = next;
       await view.show(width: width, textScale: textScale);
-      for (int i = 0; i < 2; i++) {
-        await view.jumpToEnd();
-        expect(
-          view.built,
-          lessThanOrEqualTo(_View.fits(_viewport + view.cache, factor * 20)),
-        );
-        expect(
-          view.tops()[999]! + view.heightOf(999),
-          moreOrLessEquals(_viewport, epsilon: 0.01),
-        );
-        await view.jumpTo(0);
-        expect(
-          view.built,
-          lessThanOrEqualTo(_View.fits(_viewport + view.cache, factor * 20)),
-        );
-        expect(view.tops()[0], 0);
-        view.expectCovered();
-      }
-      await view.jumpTo(40000);
+      final Map<int, double> tops = view.tops();
+      final int last = tops.keys.reduce(math.max);
+      expect(last, lessThan(990));
+      expect(
+        view.scroll.position.maxScrollExtent,
+        moreOrLessEquals(
+          view.scroll.offset +
+              tops[last]! +
+              (1000 - last) * (height + _gap) -
+              _viewport,
+          epsilon: 0.01,
+        ),
+      );
+      final int most = _View.fits(_viewport + view.cache, height);
+      await view.jumpToEnd();
+      expect(view.built, lessThanOrEqualTo(most));
+      expect(
+        view.tops()[999]! + height,
+        moreOrLessEquals(_viewport, epsilon: 0.01),
+      );
+      await view.jumpTo(0);
+      expect(view.built, lessThanOrEqualTo(most));
+      expect(view.tops()[0], 0);
+      view.expectCovered();
+      await view.jumpTo(20000);
       expect(tester.takeException(), isNull);
     }
   });
@@ -637,6 +712,8 @@ void main() {
       final (Map<int, double> kept, int last, double end) = inFrame!;
       if (last < selected) {
         expect(kept[selected], greaterThanOrEqualTo(end));
+        // In the frame itself, which is when a selection reads it.
+        expect(kept[selected], rows().$1[selected]);
       }
     }
     expect(rows().$1[selected], greaterThan(1.5 * placedAtStart));
@@ -644,8 +721,7 @@ void main() {
 
   group('between other slivers', () {
     for (final bool padded in <bool>[false, true]) {
-      // Mutation: report the height of the rows walked when the view is past
-      // the sliver.
+      // Mutation: leave out the rule for a region below the laid-out rows.
       testWidgets(
         'jumps past and into a document ${padded ? 'with a padding ' : ''}'
         'leave the slivers around it in place',
@@ -833,7 +909,7 @@ void main() {
     // found in place.
     testWidgets('a place reached by a jump stays the reading place when the '
         'offset is settled at rest', (WidgetTester tester) async {
-      final _View view = _View(tester, _growing);
+      final _View view = _View(tester, _leaping);
       await view.show(text: sourceOf());
       const MarkdownReadingPlace place = MarkdownReadingPlace(
         blockIndex: 880,
