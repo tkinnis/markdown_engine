@@ -1216,7 +1216,11 @@ void main() {
             int frames = 0;
             await tester.idle();
             while (reached == null) {
-              expect(++frames, lessThanOrEqualTo(2), reason: '$part');
+              expect(
+                ++frames,
+                lessThanOrEqualTo(kind == 0 ? 1 : 2),
+                reason: '$part',
+              );
               await tester.pump(const Duration(milliseconds: 16));
             }
             expect(reached, isTrue, reason: '$part');
