@@ -1993,6 +1993,7 @@ int _commonSuffixLen(String a, String b, int maxSuffix) {
         prev,
         first,
         (String id) => _ownDirtyId(id, windowBlockId, dirtyIdPrefix),
+        edit: edit,
       );
       if (identical(paired, first)) {
         // A leaf, whose only id is the previous block's.
@@ -2014,6 +2015,7 @@ int _commonSuffixLen(String a, String b, int maxSuffix) {
       prev,
       newSingle,
       _keepDirtyId,
+      edit: edit,
     );
     if (identical(resolved, newSingle)) {
       return (blocks: window, nextIdGen: dirtyGen);
@@ -2060,7 +2062,10 @@ int _commonSuffixLen(String a, String b, int maxSuffix) {
 
 /// [dirtyBlocks] with [windowBlockId], which the first block or one nested in
 /// it holds, replaced by the id the dirty parse gives the first block it
-/// opens when it has no window block id, which no other block holds.
+/// opens when it has no window block id, which no other block holds. The ids
+/// made from [windowBlockId] go with it ([_ownDirtyId]): they are those of
+/// blocks inside the first and of the siblings its HTML split it into, which
+/// follow it.
 List<MarkdownBlockNode> _giveBackWindowBlockId(
   List<MarkdownBlockNode> dirtyBlocks,
   String windowBlockId,
@@ -2070,12 +2075,16 @@ List<MarkdownBlockNode> _giveBackWindowBlockId(
     dirtyBlocks,
     growable: false,
   );
-  out[0] = rebindBlockIdsWithAllocator(
-    dirtyBlocks[0],
-    (String id) => id == windowBlockId
-        ? '${dirtyIdPrefix}b-1'
-        : _ownDirtyId(id, windowBlockId, dirtyIdPrefix),
-  );
+  String ownId(String id) => id == windowBlockId
+      ? '${dirtyIdPrefix}b-1'
+      : _ownDirtyId(id, windowBlockId, dirtyIdPrefix);
+  for (
+    int i = 0;
+    i == 0 || i < out.length && out[i].blockId.startsWith('$windowBlockId-');
+    i++
+  ) {
+    out[i] = rebindBlockIdsWithAllocator(out[i], ownId);
+  }
   return out;
 }
 

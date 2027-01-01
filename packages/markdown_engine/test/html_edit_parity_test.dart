@@ -1280,6 +1280,107 @@ void main() {
 
   // Mutations: any of those the tests above name.
   //
+  group('A block split at a tag in it has ids of its own', () {
+    // Mutation: in `_giveBackWindowBlockId`, rename the first block alone.
+    for (final (String source, String insert) in <(String, String)>[
+      ('p\n\na<div>b</div>\n\nend\n', 'x<hr>y\n\n'),
+      ('p\n\na<details><summary>s</summary>b</details>\n\nend\n', 'x<hr>y\n\n'),
+      ('p\n\n# a<hr>b\n\nend\n', '# x<hr>y\n\n'),
+    ]) {
+      test('once another is written before ${Uri.encodeFull(source)}', () {
+        _expectEdits(source, <_Edit>[_edit(3, 0, insert)], _options());
+      });
+    }
+  });
+
+  group('An item of a list keeps its ids', () {
+    List<List<String>> itemIds(MarkdownDocument document) => <List<String>>[
+      for (final ListItemNode item
+          in (document.blocks.single as ListNode).items)
+        _idsOf(<MarkdownBlockNode>[item]),
+    ];
+
+    MarkdownDocument edited(MarkdownDocument before, _Edit edit) =>
+        const IncrementalMarkdownParser()
+            .parseIncremental(
+              before.source.replaceRange(
+                edit.at,
+                edit.at + edit.length,
+                edit.insert,
+              ),
+              previousDocument: before,
+              editStartOffset: edit.at,
+              editOldEndOffset: edit.at + edit.length,
+              editNewEndOffset: edit.at + edit.insert.length,
+              options: before.options,
+            )
+            .document;
+
+    for (final MarkdownOptions options in <MarkdownOptions>[
+      _options(),
+      const MarkdownOptions(),
+    ]) {
+      // Mutation: in `_planUnmatchedListReconciliation`, pass the matcher no
+      // edit.
+      test('as an equal one comes or goes, ${options.resolveHtml}', () {
+        for (final String item in <String>[
+          '- a\n',
+          '- <details><summary>s</summary>\n\n  a\n\n  </details>\n',
+        ]) {
+          final MarkdownDocument two = _engine.parse(
+            '$item$item- b\n',
+            options: options,
+          );
+          expect(
+            itemIds(edited(two, _edit(0, item.length, ''))),
+            itemIds(two).sublist(1),
+          );
+          expect(
+            itemIds(edited(two, _edit(0, 0, item))).sublist(1),
+            itemIds(two),
+          );
+        }
+      });
+
+      // Mutation: in the pool of leftover items, match an item that is paired
+      // with the one it is the changed version of.
+      test('as its heading is numbered anew, ${options.resolveHtml}', () {
+        final MarkdownDocument two = _engine.parse(
+          '- # a\n- # a\n- b\n',
+          options: options,
+        );
+        expect(itemIds(edited(two, _edit(0, 6, ''))), itemIds(two).sublist(1));
+      });
+
+      // Mutation: in `_planChildBlocks`, pass the matcher no edit.
+      test('with the blocks inside it, ${options.resolveHtml}', () {
+        final MarkdownDocument before = _engine.parse(
+          '> a\n>\n> a\n>\n> b\n',
+          options: options,
+        );
+        final List<String> ids = _idsOf(before.blocks);
+        expect(_idsOf(edited(before, _edit(0, 6, '')).blocks), <String>[
+          ids.first,
+          ...ids.skip(2),
+        ]);
+      });
+    }
+  });
+
+  // Mutation: in `reconcileFallbackWindow`, keep a section paired on its own
+  // among the blocks of the previous window.
+  test('A block after a footnote section keeps its id', () {
+    const String source = '<div>x</div>\n\n[^2]\n[^2]:<code>\n<div>x</div>b';
+    final MarkdownDocument before = _engine.parse(source, options: _options());
+    final MarkdownDocument after = _expectEdits(source, <_Edit>[
+      _edit(6, 0, '\n\n'),
+    ], _options());
+    expect(
+      _idsOf(<MarkdownBlockNode>[after.blocks[2]]),
+      _idsOf(<MarkdownBlockNode>[before.blocks[2]]),
+    );
+  });
+
   // Left out, as they differ for causes of their own: the anchors of a
   // definition no reference names, which the export does not write, and smart
   // punctuation, which drops the dashes of `--` from an anchor.
