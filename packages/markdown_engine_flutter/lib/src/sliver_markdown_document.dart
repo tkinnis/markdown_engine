@@ -431,11 +431,37 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
     }
   }
 
+  @override
+  double? startAtBlock(String blockId) {
+    final MarkdownRowTable? rows = _rows;
+    int? row;
+    if (rows != null) {
+      row = rows.rowOfId(blockId);
+    } else {
+      final int index = _visibleBlocks.indexWhere(
+        (MarkdownBlockNode block) => block.blockId == blockId,
+      );
+      row = index < 0 ? null : index;
+    }
+    return row == null ? null : _findListRender()?.startAtRow(row);
+  }
+
   /// Hands [_layoutSettledCallback] to the sliver list's render object and
   /// returns whether the render object was found.
   bool _applyLayoutSettledCallback() {
-    if (!mounted) {
+    final _RenderMarkdownSliverList? list = _findListRender();
+    if (list == null) {
       return false;
+    }
+    _listRender = list;
+    list.onLayoutSettled = _layoutSettledCallback;
+    return true;
+  }
+
+  /// The render object of the sliver list, or `null` before it is built.
+  _RenderMarkdownSliverList? _findListRender() {
+    if (!mounted) {
+      return null;
     }
     RenderObject? ro = context.findRenderObject();
     while (ro != null && ro is! _RenderMarkdownSliverList) {
@@ -445,12 +471,7 @@ final class _SliverMarkdownDocumentState extends State<SliverMarkdownDocument>
       });
       ro = next;
     }
-    if (ro is _RenderMarkdownSliverList) {
-      _listRender = ro;
-      ro.onLayoutSettled = _layoutSettledCallback;
-      return true;
-    }
-    return false;
+    return ro as _RenderMarkdownSliverList?;
   }
 
   @override
@@ -3182,6 +3203,11 @@ final class _FloatChainRecord {
   final int hostOffset;
 }
 
+/// Where the rows end when they run out before the region is full: at the
+/// bottom of the view at the earliest, or, when it is exact, at `end`
+/// whatever they reach.
+typedef _RowsEnd = ({double end, bool isExact});
+
 /// The parent data of a document sliver's row: the chain of floats the row
 /// belongs to.
 final class _MarkdownRowParentData extends SliverMultiBoxAdaptorParentData {
@@ -3220,13 +3246,17 @@ final class _MarkdownRowParentData extends SliverMultiBoxAdaptorParentData {
 /// dropped and one row is placed at the region's start by the heights in
 /// [_MarkdownSliverExtentCache], measured or estimated ([_startJump]), so a
 /// jump lays out what the new place holds, whatever its distance, and leaves
-/// the scroll offset as asked.
+/// the scroll offset as asked. Rows that run out above the bottom of the view
+/// end the document there. A jump to a row starts at that row, at the top of
+/// the view ([startAtRow]).
 ///
 /// The offset of the rows then rests on estimates of the rows above them.
 /// The rows and the scroll offset are moved together, so nothing in view
 /// moves, when the rows above turn out to need more room or less than that
 /// ([_makeRoomAbove]), and once the view is at rest when the estimate is far
-/// off ([_settleEstimate]).
+/// off ([_settleEstimate]). While an animation to a fixed offset runs, which
+/// would undo a correction, rows that lack room stand above offset 0 instead,
+/// until the view is at rest or at offset 0, where row 0 is then.
 final class _RenderMarkdownSliverList extends RenderSliverList {
   _RenderMarkdownSliverList(
     this._extentCache,
@@ -3867,11 +3897,98 @@ final class _RenderMarkdownSliverList extends RenderSliverList {
   /// since.
   double _laidOutAt = double.nan;
 
+  /// The generation of the heights in the last finished layout, which a
+  /// change of the rows advances.
+  int _laidOutGeneration = -1;
+
+  /// The row the next layout starts at, with its top at the top of the view.
+  int? _nextStart;
+
+  /// Whether this layout started at [_nextStart], and so holds that row in
+  /// place.
+  bool _holdsStart = false;
+
+  /// Starts the next layout at [row], with its top at the top of the view,
+  /// and returns the offset in the viewport to scroll to for that: where the
+  /// heights of the other rows, measured or estimated, put the row. Returns
+  /// `null`, and does nothing, when they say nothing of it.
+  double? startAtRow(int row) {
+    if (firstChild == null ||
+        geometry == null ||
+        childScrollOffset(firstChild!) == null ||
+        !_canSkipRows ||
+        row < 0 ||
+        row >= _extentCache.blockCount ||
+        constraints.growthDirection != GrowthDirection.forward ||
+        !constraints.remainingCacheExtent.isFinite) {
+      return null;
+    }
+    _nextStart = row;
+    markNeedsLayout();
+    return constraints.precedingScrollExtent + math.max(0.0, _offsetOf(row));
+  }
+
+  /// Whether the heights say how far a row is that is not laid out. A mean
+  /// of 0, which builders that draw nothing give, says nothing; heights are
+  /// dropped with the render context, so a later builder that draws something
+  /// is measured anew.
+  bool get _canSkipRows =>
+      _extentCache.mean > 0.0 &&
+      childManager.childCount == _extentCache.blockCount;
+
+  /// Where the laid-out rows end, and the last of them.
+  ///
+  /// Only the first child's offset is sure to be settled: a correction moves
+  /// it alone, and the walk places the others after it.
+  (int, double) _laidOutEnd() {
+    int last = indexOf(firstChild!) - 1;
+    double end = childScrollOffset(firstChild!)!;
+    for (
+      RenderBox? child = firstChild;
+      child != null;
+      child = childAfter(child)
+    ) {
+      last = indexOf(child);
+      end += child.hasSize
+          ? paintExtentOf(child)
+          : _extentCache.heightOf(last, _extentCache.mean);
+    }
+    return (last, end);
+  }
+
+  /// Where the heights around the laid-out rows put [row].
+  double _offsetOf(int row) {
+    final int first = indexOf(firstChild!);
+    final double top = childScrollOffset(firstChild!)!;
+    if (row < first) {
+      final double estimate = _extentCache.estimateAbove(first, top);
+      double offset = 0.0;
+      for (int i = 0; i < row; i++) {
+        offset += _extentCache.heightOf(i, estimate);
+      }
+      return math.min(offset, top);
+    }
+    final (int last, double end) = _laidOutEnd();
+    if (row <= last) {
+      double offset = top;
+      for (int i = first; i < row; i++) {
+        offset += _extentCache.heightOf(i, _extentCache.mean);
+      }
+      return offset;
+    }
+    double offset = end;
+    for (int i = last + 1; i < row; i++) {
+      offset += _extentCache.heightOf(i, _extentCache.mean);
+    }
+    return offset;
+  }
+
   /// Whether the view has moved so far that no row in view in the last
-  /// layout is in view in this one.
+  /// layout is in view in this one, which holds no other row in place either.
   bool get _holdsNothingInView =>
+      !_holdsStart &&
       (constraints.scrollOffset - _laidOutAt).abs() >=
-      constraints.viewportMainAxisExtent;
+          constraints.viewportMainAxisExtent;
 
   /// Whether the first child is row 0 and no row in view has to be held, so
   /// that row 0 can be put at offset 0 without a correction.
@@ -3922,124 +4039,156 @@ final class _RenderMarkdownSliverList extends RenderSliverList {
     return above;
   }
 
-  /// Drops every child and starts the layout at [row], or at the start of the
-  /// chain of floats that reaches it, with [row] at [offset]; [estimate]
-  /// stands in for a height not measured.
-  void _startAt(int row, double offset, double estimate) {
+  /// Drops every child and starts the layout at [row], at [offset], with the
+  /// rows of the chain of floats that reaches it laid out above it.
+  ///
+  /// With [holding], an offset in the row by the height [taken] the row was
+  /// taken to have, the part of the row above that offset is the same share
+  /// of the height it has. Left at [offset], a row lower than it was taken to
+  /// be would end above [holding], and the rows after it would have to fill
+  /// the difference, however many that takes.
+  void _startAt(
+    int row,
+    double offset,
+    BoxConstraints plain, {
+    double? holding,
+    double taken = 0.0,
+  }) {
     assert(() {
       _debugJumpStarts++;
       return true;
     }());
     _chainRowsHeldFrom = null;
-    int start = row;
-    double startOffset = offset;
-    if (_floatHostRows.isNotEmpty) {
-      final int chainStart = _chainStartAbove(row) ?? row;
-      for (; start > chainStart; start--) {
-        startOffset -= _extentCache.heightOf(start - 1, estimate);
-      }
-      assert(() {
-        _debugChainRowsMaterialized += row - start;
-        _debugLongestChainMaterialization = math.max(
-          _debugLongestChainMaterialization,
-          row - start,
-        );
-        return true;
-      }());
-    }
+    final bool isReached =
+        _floatHostRows.isNotEmpty && _chainStartAbove(row) != null;
     collectGarbage(childCount, 0);
-    addInitialChild(index: start, layoutOffset: math.max(0.0, startOffset));
+    if (!addInitialChild(index: row, layoutOffset: offset)) {
+      return;
+    }
+    final RenderBox child = firstChild!;
+    final (RenderBox? above, double extent) = isReached
+        ? _insertLeadingRows(plain)
+        : (null, 0.0);
+    double top = offset;
+    if (holding != null) {
+      child.layout(
+        _rowConstraints(plain, row, childBefore(child)),
+        parentUsesSize: true,
+      );
+      final double height = paintExtentOf(child);
+      if (height != taken) {
+        final double share = ((holding - offset) / taken).clamp(0.0, 1.0);
+        top = math.max(0.0, holding - share * height);
+        (child.parentData! as SliverMultiBoxAdaptorParentData).layoutOffset =
+            top;
+      }
+    }
+    if (above != null) {
+      (above.parentData! as SliverMultiBoxAdaptorParentData).layoutOffset =
+          top - extent;
+    }
   }
 
   /// Starts the layout of the cache region, from [from] to [to], at a row
   /// placed by the heights before it when the region has left the laid-out
-  /// rows, and returns where the document then ends when the region is below
-  /// them.
+  /// rows, and returns where the document ends when the rows run out.
   ///
   /// Only a scroll starts one. A row that changes its height above a view
   /// that stands still is laid out and measured, or the view would move by
-  /// the error of its estimate. A mean of 0, which builders that draw nothing
-  /// give, says nothing of how far a row is, so those rows are walked too;
-  /// heights are dropped with the render context, so a later builder that
-  /// draws something is measured anew.
-  double? _startJump(double from, double to, BoxConstraints plain) {
-    final double mean = _extentCache.mean;
-    final int count = _extentCache.blockCount;
-    if (from == _laidOutFrom ||
-        _laidOutFrom.isNaN ||
-        mean <= 0.0 ||
-        !to.isFinite ||
-        childManager.childCount != count) {
+  /// the error of its estimate.
+  _RowsEnd? _startJump(double from, double to, BoxConstraints plain) {
+    final int? start = _nextStart;
+    _nextStart = null;
+    final double offset = constraints.scrollOffset;
+    if (_laidOutFrom.isNaN || !to.isFinite || !_canSkipRows) {
       return null;
     }
+    final int count = _extentCache.blockCount;
     final int first = indexOf(firstChild!);
     final double firstOffset = childScrollOffset(firstChild!)!;
-    if (first > 0 &&
-        constraints.scrollOffset == 0.0 &&
-        constraints.overlap >= 0.0 &&
-        !_extentCache.isMeasuredAbove(first)) {
-      _startAt(0, 0.0, mean);
+    final double viewEnd = offset + constraints.remainingPaintExtent;
+    if (start != null && start < count) {
+      final (int last, double end) = _laidOutEnd();
+      final double total = _estimatedEnd(first, last, firstOffset, end);
+      _holdsStart = true;
+      _startAt(start, offset, plain);
+      return (end: math.min(viewEnd, total), isExact: false);
+    }
+    if (offset == 0.0 && offset != _laidOutAt && constraints.overlap >= 0.0) {
+      // The start of the document wins over what was in view: an animation
+      // can have left the rows away from where the heights put them.
+      if (first == 0) {
+        (firstChild!.parentData! as SliverMultiBoxAdaptorParentData)
+                .layoutOffset =
+            0.0;
+        return null;
+      }
+      if (!_extentCache.isMeasuredAbove(first) ||
+          (_extentCache.extentAbove(first) - firstOffset).abs() >
+              precisionErrorTolerance) {
+        _startAt(0, 0.0, plain);
+        return null;
+      }
+    }
+    if (from == _laidOutFrom) {
       return null;
     }
     if (first > 0 && to <= firstOffset) {
       final double estimate = _extentCache.estimateAbove(first, firstOffset);
-      final (int row, double offset) = _rowHolding(
+      final (int row, double rowOffset) = _rowHolding(
         from,
         first: 0,
         firstOffset: 0.0,
         last: first - 1,
         estimate: estimate,
       );
-      if (row < first - 1) {
-        _startAt(row, offset, estimate);
+      if (row < first - 1 || firstOffset - to > to - from) {
+        _startAtRowHolding(from, row, rowOffset, estimate, plain);
       }
-      return null;
+      return (end: viewEnd, isExact: false);
     }
-    // Only the first child's offset is sure to be settled: a correction moves
-    // it alone, and the walk places the others after it.
-    double end = firstOffset;
-    int last = first - 1;
-    for (
-      RenderBox? child = firstChild;
-      child != null;
-      child = childAfter(child)
-    ) {
-      last = indexOf(child);
-      end += child.hasSize
-          ? paintExtentOf(child)
-          : _extentCache.heightOf(last, mean);
-    }
-    if (from < end || last >= count - 1) {
+    final (int last, double end) = _laidOutEnd();
+    // A view that moves down by more than its height skips rows wherever it
+    // goes. In one that moves less the rows follow those it showed.
+    final bool skips =
+        offset - _laidOutAt >
+        constraints.viewportMainAxisExtent + precisionErrorTolerance;
+    if (last >= count - 1 || (from < end && !skips)) {
       return null;
     }
     // This one sum is the end the view was told of. A second one, adding the
     // mean row by row, would differ from it by a rounding error, and put the
     // last row just outside the view.
-    final double total = childManager.estimateMaxScrollOffset(
-      constraints,
-      firstIndex: first,
-      lastIndex: last,
-      leadingScrollOffset: firstOffset,
-      trailingScrollOffset: end,
-    );
-    if (to >= total - 0.5) {
+    final double total = _estimatedEnd(first, last, firstOffset, end);
+    if (viewEnd >= total - 0.5) {
       if (last < count - 2) {
         _startAtEnd(total, plain);
       }
-      return total;
+      return (end: total, isExact: true);
     }
-    final (int row, double offset) = _rowHolding(
-      from,
-      first: last + 1,
-      firstOffset: end,
-      last: count - 1,
-      estimate: mean,
-    );
-    if (row > last + 1) {
-      _startAt(row, offset, mean);
+    if (from >= end) {
+      final (int row, double rowOffset) = _rowHolding(
+        from,
+        first: last + 1,
+        firstOffset: end,
+        last: count - 1,
+        estimate: _extentCache.mean,
+      );
+      if (row > last + 1 || from - end > to - from) {
+        _startAtRowHolding(from, row, rowOffset, _extentCache.mean, plain);
+      }
     }
-    return total;
+    return (end: viewEnd, isExact: false);
   }
+
+  double _estimatedEnd(int first, int last, double top, double bottom) =>
+      childManager.estimateMaxScrollOffset(
+        constraints,
+        firstIndex: first,
+        lastIndex: last,
+        leadingScrollOffset: top,
+        trailingScrollOffset: bottom,
+      );
 
   /// Drops every child and lays out the last row with its bottom at [end].
   void _startAtEnd(double end, BoxConstraints plain) {
@@ -4057,6 +4206,27 @@ final class _RenderMarkdownSliverList extends RenderSliverList {
       ..layout(_rowConstraints(plain, last, null), parentUsesSize: true);
     (row.parentData! as SliverMultiBoxAdaptorParentData).layoutOffset = math
         .max(0.0, end - paintExtentOf(row));
+  }
+
+  /// Starts the layout at [row], which holds [target] with its top at
+  /// [offset]. [estimate] is its height when it is not measured.
+  void _startAtRowHolding(
+    double target,
+    int row,
+    double offset,
+    double estimate,
+    BoxConstraints plain,
+  ) {
+    // Row 0 is at 0, when that leaves no more than a viewport to fill.
+    final bool isStart =
+        row == 0 && target <= constraints.viewportMainAxisExtent;
+    _startAt(
+      row,
+      offset,
+      plain,
+      holding: isStart ? null : target,
+      taken: _extentCache.heightOf(row, estimate),
+    );
   }
 
   /// The row, from [first] at [firstOffset] to [last], that holds the offset
@@ -4081,11 +4251,14 @@ final class _RenderMarkdownSliverList extends RenderSliverList {
     return (row, offset);
   }
 
-  /// Moves the rows, the last of which ends at [from], so that it ends at
-  /// [to], and returns whether they had to move.
-  bool _moveRowsToEnd(double from, double to) {
-    final double delta = to - from;
-    if (delta.abs() <= precisionErrorTolerance) {
+  /// Moves the rows, the last of which ends at [from], so that it ends where
+  /// [rowsEnd] has it, and returns whether they had to move. Rows that reach
+  /// beyond the bottom of the view are left as they are, unless the end is
+  /// exact.
+  bool _moveRowsToEnd(double from, _RowsEnd rowsEnd) {
+    final double delta = rowsEnd.end - from;
+    if (delta <= precisionErrorTolerance &&
+        (!rowsEnd.isExact || delta >= -precisionErrorTolerance)) {
       return false;
     }
     for (
@@ -4095,14 +4268,15 @@ final class _RenderMarkdownSliverList extends RenderSliverList {
     ) {
       final SliverMultiBoxAdaptorParentData data =
           child.parentData! as SliverMultiBoxAdaptorParentData;
-      data.layoutOffset = math.max(0.0, data.layoutOffset! + delta);
+      data.layoutOffset = data.layoutOffset! + delta;
     }
     return true;
   }
 
-  /// Whether the rows above the first child are taken to be so much higher or
-  /// lower than the measured ones that the scroll extent misleads: by more
-  /// than a viewport in all, and by half or twice the mean each.
+  /// Whether the first child stands above offset 0, or row 0 away from it, as
+  /// an animation leaves them, or the rows above it are taken to be so much higher or lower
+  /// than the measured ones that the scroll extent misleads: by more than a
+  /// viewport in all, and by half or twice the mean each.
   bool get _isEstimateOff {
     if (firstChild == null) {
       return false;
@@ -4113,7 +4287,10 @@ final class _RenderMarkdownSliverList extends RenderSliverList {
       return false;
     }
     if (first == 0) {
-      return offset > precisionErrorTolerance;
+      return offset.abs() > precisionErrorTolerance;
+    }
+    if (offset < -precisionErrorTolerance) {
+      return true;
     }
     return !_extentCache.isMeasuredAbove(first) &&
         _extentCache.isEstimateOff(
@@ -4174,11 +4351,17 @@ final class _RenderMarkdownSliverList extends RenderSliverList {
 
   /// Corrects the scroll offset, and the rows with it, to what the heights
   /// above the first child make it, when [_settleAtRest] asked for it, the
-  /// view has not moved since and a height is measured, which none is when
-  /// the width has changed; returns whether it did.
+  /// view has not moved since, the rows are those last laid out, and a height
+  /// is measured, which none is when the width has changed; returns whether
+  /// it did.
+  ///
+  /// The scroll physics keep a position in range when a layout makes the
+  /// document shorter, as an edit does, but not one that the same layout has
+  /// corrected: it would be left past the end, and spring back.
   bool _settleEstimate() {
     if (!_settlesEstimate ||
         constraints.scrollOffset != _laidOutAt ||
+        _extentCache.generation != _laidOutGeneration ||
         _extentCache.mean <= 0.0 ||
         (_position?.isScrollingNotifier.value ?? true)) {
       return false;
@@ -4217,21 +4400,8 @@ final class _RenderMarkdownSliverList extends RenderSliverList {
     if (kept == null || firstChild == null) {
       return;
     }
-    final int first = indexOf(firstChild!);
-    final int last = indexOf(lastChild!);
-    final double top = childScrollOffset(firstChild!)!;
-    final double bottom =
-        childScrollOffset(lastChild!)! + paintExtentOf(lastChild!);
-    final double estimateAbove = _extentCache.estimateAbove(first, top);
     for (final SliverMultiBoxAdaptorParentData data in kept!) {
-      final int row = data.index!;
-      final bool above = row < first;
-      final double estimate = above ? estimateAbove : _extentCache.mean;
-      double offset = above ? 0.0 : bottom;
-      for (int i = above ? 0 : last + 1; i < row; i++) {
-        offset += _extentCache.heightOf(i, estimate);
-      }
-      data.layoutOffset = above ? math.min(offset, top) : offset;
+      data.layoutOffset = _offsetOf(data.index!);
     }
   }
 
@@ -4292,7 +4462,7 @@ final class _RenderMarkdownSliverList extends RenderSliverList {
       scrollOffset,
       targetEndScrollOffset,
       childConstraints,
-      jumpEnd: _startJump(
+      rowsEnd: _startJump(
         scrollOffset,
         targetEndScrollOffset,
         childConstraints,
@@ -4305,6 +4475,8 @@ final class _RenderMarkdownSliverList extends RenderSliverList {
     final bool scrolled = scrollOffset != _laidOutFrom;
     _laidOutFrom = scrollOffset;
     _laidOutAt = constraints.scrollOffset;
+    _laidOutGeneration = _extentCache.generation;
+    _holdsStart = false;
     // Selection reads where kept rows are in this same frame.
     _placeKeptRows();
     if (scrolled || _settlesEstimate) {
@@ -4317,14 +4489,13 @@ final class _RenderMarkdownSliverList extends RenderSliverList {
   /// with rows, walking up and down from the first child, and sets the
   /// geometry or a correction of the scroll offset.
   ///
-  /// [jumpEnd] is where the document ends by the estimate a jump down was
-  /// placed with. When the rows run out somewhere else, they move so that the
-  /// last one ends there, once, and the region is filled again.
+  /// When the rows run out before they reach [rowsEnd], they move so that the
+  /// last one ends there, once, and the region is filled again, upwards.
   void _layoutRows(
     double scrollOffset,
     double targetEndScrollOffset,
     BoxConstraints childConstraints, {
-    double? jumpEnd,
+    _RowsEnd? rowsEnd,
   }) {
     final SliverConstraints constraints = this.constraints;
     int leadingGarbage = 0;
@@ -4391,6 +4562,12 @@ final class _RenderMarkdownSliverList extends RenderSliverList {
           trailingChildWithLayout ??= earliestUsefulChild;
           break;
         }
+        if (_isDriven && constraints.overlap >= 0.0) {
+          childParentData.layoutOffset = firstChildScrollOffset;
+          leadingChildWithLayout = earliestUsefulChild;
+          trailingChildWithLayout ??= earliestUsefulChild;
+          break;
+        }
         if (scrollOffset >= precisionErrorTolerance) {
           _correctInPass(correction + _makeRoomAbove());
           return;
@@ -4413,11 +4590,19 @@ final class _RenderMarkdownSliverList extends RenderSliverList {
       trailingChildWithLayout ??= earliestUsefulChild;
     }
 
-    assert(childScrollOffset(firstChild!)! > -precisionErrorTolerance);
-
     // Loop 2: When scrollOffset is at zero, walk back to index 0 (or until the
     // accumulated correction covers the overscroll and trailing cache margin).
-    if (scrollOffset < precisionErrorTolerance) {
+    // Under an animation the rows are left where loop 1 put them, which covers
+    // the region.
+    if (scrollOffset < precisionErrorTolerance &&
+        !(constraints.overlap >= 0.0 && _isDriven)) {
+      if (indexOf(firstChild!) == 0 &&
+          childScrollOffset(firstChild!)! < -precisionErrorTolerance) {
+        pendingCorrectionFromLoop1 -= childScrollOffset(firstChild!)!;
+        (firstChild!.parentData! as SliverMultiBoxAdaptorParentData)
+                .layoutOffset =
+            0.0;
+      }
       final double batchTarget = _computeBatchTarget(constraints);
       double totalCorrection = pendingCorrectionFromLoop1;
       if (totalCorrection > precisionErrorTolerance &&
@@ -4543,7 +4728,7 @@ final class _RenderMarkdownSliverList extends RenderSliverList {
         assert(leadingGarbage == childCount);
         assert(child == null);
         _recordMeasuredExtents(childCount);
-        if (jumpEnd != null && _moveRowsToEnd(endScrollOffset, jumpEnd)) {
+        if (rowsEnd != null && _moveRowsToEnd(endScrollOffset, rowsEnd)) {
           _layoutRows(scrollOffset, targetEndScrollOffset, childConstraints);
           return;
         }
@@ -4577,9 +4762,9 @@ final class _RenderMarkdownSliverList extends RenderSliverList {
       }
     }
 
-    if (reachedEnd && jumpEnd != null) {
+    if (reachedEnd && rowsEnd != null) {
       _recordMeasuredExtents(childCount);
-      if (_moveRowsToEnd(endScrollOffset, jumpEnd)) {
+      if (_moveRowsToEnd(endScrollOffset, rowsEnd)) {
         _layoutRows(scrollOffset, targetEndScrollOffset, childConstraints);
         return;
       }

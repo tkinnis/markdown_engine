@@ -122,6 +122,19 @@ final class _View {
     }
   }
 
+  /// The first block the viewport shows a part of, `null` when it shows none.
+  int? firstShown() {
+    final List<int> shown = <int>[
+      for (final MapEntry<int, double> entry in tops().entries)
+        if (entry.value < _viewport && entry.value + heightOf(entry.key) > 0)
+          entry.key,
+    ];
+    return shown.isEmpty ? null : shown.reduce(math.min);
+  }
+
+  /// Takes the view down, so that [show] starts one with nothing measured.
+  Future<void> close() => tester.pumpWidget(const SizedBox());
+
   /// How far the blocks in both [before] and [after] moved, each by the same.
   static double moved(Map<int, double> before, Map<int, double> after) {
     final List<double> moves = <double>[
@@ -166,6 +179,13 @@ double _leaping(int block) => block < 50 ? 20 : 250.0 + (block * 53) % 340;
 
 /// 50 high blocks, then blocks about a tenth as high.
 double _shrinking(int block) => block < 50 ? 400 : 10.0 + (block * 53) % 40;
+
+/// A first block far higher than the 40 px of every other one.
+double _tallFirst(int block) => block == 0 ? 3000 : 40;
+
+/// Every 17th block or so 1,500 high, and the others 15 to 64.
+double _mixed(int block) =>
+    (block * 7919) % 17 == 0 ? 1500 : 15.0 + (block * 7919) % 50;
 
 void main() {
   setUp(debugResetSliverLayoutCounters);
@@ -272,6 +292,106 @@ void main() {
           view.expectCovered();
         });
       }
+
+      // Mutations: move rows that run out to the estimated end, and not to the
+      // bottom of the view; take a region that reaches the end for a view
+      // that does.
+      for (final (String name, double Function(int) heights, double lowest)
+          in <(String, double Function(int), double)>[
+            ('50 high first ones', _shrinking, 10),
+            ('one tall first one', _tallFirst, 40),
+          ]) {
+        testWidgets('the further down a jump goes toward the end, the further '
+            'down is what it shows, under $name', (WidgetTester tester) async {
+          final _View view = _View(tester, heights, cacheExtent: cacheExtent);
+          int shown = 0;
+          for (final double part in <double>[
+            0.9, 0.93, 0.95, 0.96, 0.97, 0.98, 0.985, //
+            0.99, 0.992, 0.994, 0.996, 0.998, 0.999, 1,
+          ]) {
+            await view.close();
+            await view.show();
+            await view.jumpTo(view.scroll.position.maxScrollExtent * part);
+            expect(
+              view.built,
+              lessThanOrEqualTo(_View.fits(_viewport + 2 * view.cache, lowest)),
+              reason: '$part',
+            );
+            expect(view.firstShown(), isNotNull, reason: '$part');
+            expect(
+              view.firstShown(),
+              greaterThanOrEqualTo(shown),
+              reason: '$part',
+            );
+            expect(
+              view.scroll.offset,
+              lessThanOrEqualTo(view.scroll.position.maxScrollExtent + 0.01),
+            );
+            shown = view.firstShown()!;
+            view.expectCovered();
+          }
+          expect(
+            view.tops()[999]! + heights(999),
+            moreOrLessEquals(_viewport, epsilon: 0.01),
+          );
+        });
+      }
+
+      // Mutations: place an unmeasured row that holds the start of the region
+      // at its estimated top, in a jump down and in one up.
+      for (final double first in <double>[3000, 30000]) {
+        testWidgets('a jump over blocks estimated far too high by a first one '
+            'of $first builds what the new place shows', (
+          WidgetTester tester,
+        ) async {
+          final _View view = _View(
+            tester,
+            (int block) => block == 0 ? first : 40,
+            cacheExtent: cacheExtent,
+          );
+          final int most = _View.fits(_viewport + 2 * view.cache, 40);
+          for (final double part in <double>[0.3, 0.5]) {
+            await view.close();
+            await view.show();
+            final double offset = view.scroll.position.maxScrollExtent * part;
+            await view.jumpTo(offset);
+            expect(view.built, lessThanOrEqualTo(most));
+            expect(view.scroll.offset, offset);
+            view.expectCovered();
+            expect(view.firstShown(), isNotNull);
+
+            // Up, while the blocks above still count as high.
+            await view.jumpTo(offset / 2);
+            expect(view.built, lessThanOrEqualTo(most));
+            expect(view.scroll.offset, offset / 2);
+            view.expectCovered();
+            expect(view.firstShown(), isNotNull);
+          }
+        });
+      }
+
+      // Mutation: ask for the end only of a region below the laid-out rows.
+      testWidgets('a jump to the end of a document that is higher than '
+          'estimated shows the last block from just over a viewport away', (
+        WidgetTester tester,
+      ) async {
+        final _View view = _View(
+          tester,
+          (int block) => block < 50 ? 12 : 700,
+          count: 60,
+          cacheExtent: cacheExtent,
+        );
+        await view.show();
+        final double end = view.scroll.position.maxScrollExtent;
+        expect(end, lessThan(2 * _viewport));
+        await view.jumpTo(end);
+        expect(view.scroll.offset, end);
+        expect(view.scroll.position.maxScrollExtent, moreOrLessEquals(end));
+        expect(
+          view.tops()[59]! + 700,
+          moreOrLessEquals(_viewport, epsilon: 0.01),
+        );
+      });
 
       // Mutation: leave out the rule for a scroll offset of 0.
       testWidgets('a jump to 0 from just below it shows row 0 when the blocks '
@@ -450,6 +570,99 @@ void main() {
       expect(_View.moved(before, view.tops()), moreOrLessEquals(0));
       expect(view.scroll.offset, greaterThan(300 * 1000));
     });
+
+    // Mutation: settle the estimate in a layout whose blocks are not those
+    // last laid out.
+    for (final (String name, double Function(int) heights, int count)
+        in <(String, double Function(int), int)>[
+          ('1,000 blocks', _mixed, 1000),
+          ('60 blocks', _mixed, 60),
+          ('50 low blocks, then high ones', (int b) => b < 50 ? 30 : 400, 200),
+        ]) {
+      testWidgets('a block removed above in the frame of the correction moves '
+          'nothing in view, over $name', (WidgetTester tester) async {
+        final _View view = _View(tester, heights, count: count);
+        await view.show();
+        await view.jumpToEnd();
+        final Map<int, double> before = view.tops();
+        final String text = view.source.replaceFirst(
+          '```\nblock 35\n```\n\n',
+          '',
+        );
+        await view.show(text: text);
+        for (int i = 0; i < 20; i++) {
+          expect(_View.moved(before, view.tops()), moreOrLessEquals(0));
+          expect(view.firstShown(), isNotNull);
+          await tester.pump(const Duration(milliseconds: 16));
+        }
+        expect(
+          view.scroll.offset,
+          moreOrLessEquals(view.scroll.position.maxScrollExtent, epsilon: 0.01),
+        );
+      });
+    }
+
+    // Mutations: correct the offset where the room above runs out while the
+    // animation runs; leave the rows where they are at rest.
+    for (final double to in <double>[0, 40]) {
+      testWidgets('an animation to $to moves the view by its own steps where '
+          'the blocks above need more room than they have', (
+        WidgetTester tester,
+      ) async {
+        for (double from = 1500; from <= 1900; from += 20) {
+          final _View view = _View(tester, _shrinking);
+          await view.close();
+          await view.show();
+          await view.jumpToEnd();
+          await tester.pumpAndSettle();
+          await view.jumpTo(from);
+          await tester.pumpAndSettle();
+          Map<int, double> before = view.tops();
+          double offset = view.scroll.offset;
+          debugResetSliverLayoutCounters();
+          unawaited(
+            view.scroll.animateTo(
+              to,
+              duration: const Duration(milliseconds: 100),
+              curve: Curves.linear,
+            ),
+          );
+          await tester.pump();
+          while (view.scroll.position.isScrollingNotifier.value) {
+            await tester.pump(const Duration(milliseconds: 16));
+            final Map<int, double> after = view.tops();
+            final bool rests = !view.scroll.position.isScrollingNotifier.value;
+            if (!rests) {
+              expect(debugSliverCorrections, 0, reason: '$from');
+            }
+            // At 0 the start of the document wins. At rest the offset is
+            // settled, and the rows have moved by the last step all the same.
+            final double reached = rests ? to : view.scroll.offset;
+            if (reached > 0) {
+              expect(
+                _View.moved(before, after),
+                moreOrLessEquals(offset - reached, epsilon: 0.5),
+                reason: '$from',
+              );
+            }
+            view.expectCovered();
+            before = after;
+            offset = view.scroll.offset;
+          }
+          await tester.pumpAndSettle();
+          if (to == 0) {
+            expect(view.scroll.offset, 0);
+            expect(view.tops()[0], 0);
+          } else {
+            expect(_View.moved(before, view.tops()), moreOrLessEquals(0));
+            // The blocks above have their room again.
+            await view.jumpTo(math.max(0, view.scroll.offset - 200));
+            await tester.pumpAndSettle();
+            view.expectCovered();
+          }
+        }
+      });
+    }
 
     // Mutation: leave out the check, in the layout that would correct the
     // offset, that the position still rests.
@@ -959,6 +1172,62 @@ void main() {
         }
       }
     });
+
+    // Mutation: step to a block that is not laid out by the offsets of the
+    // laid-out ones alone, which are estimates of their own in every frame.
+    for (final (String name, double Function(int) heights)
+        in <(String, double Function(int))>[
+          ('a tall first block', _tallFirst),
+          ('blocks of mixed heights', _mixed),
+        ]) {
+      for (final double from in <double>[0, 0.5, 1]) {
+        testWidgets('every heading is reached from $from of the extent, over '
+            '$name', (WidgetTester tester) async {
+          final _View view = _View(tester, heights);
+          final String source = sourceOf();
+          for (int part = 0; part < 1000; part += 10) {
+            final int kind = part ~/ 10 % 3;
+            await view.close();
+            await view.show(text: source);
+            await view.jumpTo(view.scroll.position.maxScrollExtent * from);
+            await tester.pump();
+            bool? reached;
+            unawaited(
+              switch (kind) {
+                0 => view.controller.scrollToAnchor(
+                  'part-$part',
+                  duration: Duration.zero,
+                ),
+                1 => view.controller.scrollToLine(
+                  view.controller.document.outline[part ~/ 10].line,
+                  duration: Duration.zero,
+                ),
+                _ => view.controller.jumpToPlace(
+                  MarkdownReadingPlace(blockIndex: part ~/ 10 * 11),
+                ),
+              }.then((bool value) => reached = value),
+            );
+            int frames = 0;
+            await tester.idle();
+            while (reached == null) {
+              expect(++frames, lessThanOrEqualTo(4), reason: '$part');
+              await tester.pump(const Duration(milliseconds: 16));
+            }
+            expect(reached, isTrue, reason: '$part');
+            for (int i = 0; i < 3; i++) {
+              await tester.pump(const Duration(milliseconds: 16));
+            }
+            final double top = tester.getTopLeft(find.text('Part $part')).dy;
+            final double end = view.scroll.position.maxScrollExtent;
+            if (view.scroll.offset < end - 0.5) {
+              expect(top, moreOrLessEquals(0, epsilon: 0.5), reason: '$part');
+            } else {
+              expect(top, inInclusiveRange(-0.5, _viewport), reason: '$part');
+            }
+          }
+        });
+      }
+    }
 
     // Mutation: leave the locked offset as it was when the held target is
     // found in place.

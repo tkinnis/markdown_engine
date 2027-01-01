@@ -110,8 +110,39 @@ final class _RecordingHost implements BlockVisibilitySource {
   String? get lastRenderedBlockId => null;
 
   @override
+  double? startAtBlock(String blockId) => null;
+
+  @override
   void setLayoutSettledCallback(VoidCallback? callback) =>
       this.callback = callback;
+}
+
+/// A host that answers for every block with a place where it is not, from
+/// when it has a [context] on.
+final class _LosingHost implements BlockVisibilitySource {
+  BuildContext? context;
+  int asked = 0;
+  VoidCallback? _callback;
+
+  @override
+  BuildContext? get hostContext => context;
+
+  @override
+  String? get firstRenderedBlockId => null;
+
+  @override
+  String? get lastRenderedBlockId => null;
+
+  @override
+  double? startAtBlock(String blockId) {
+    asked++;
+    // As a layout that follows does.
+    _callback?.call();
+    return asked.isEven ? 1 : 0;
+  }
+
+  @override
+  void setLayoutSettledCallback(VoidCallback? callback) => _callback = callback;
 }
 
 final class _View {
@@ -205,7 +236,7 @@ final class _View {
 
   /// Pumps the frames of [jump], which goes past the end of the content, and
   /// returns the furthest offset it reached.
-  Future<double> sentPastEnd(Future<bool> jump) async {
+  Future<double> sentPastEnd(Future<bool> Function() jump) async {
     double furthest = 0;
     void record() {
       if (scroll.position.outOfRange && scroll.offset > furthest) {
@@ -223,7 +254,7 @@ final class _View {
     }
 
     tester.binding.addPostFrameCallback(recordAfterLayout);
-    expect(await land(jump), isTrue);
+    expect(await land(jump()), isTrue);
     expect(furthest, greaterThan(0), reason: 'the scroll ended in range');
     scroll.removeListener(record);
     return furthest;
@@ -472,24 +503,36 @@ void main() {
       // every step.
     });
 
-    testWidgets('gives up a target that content pushes away in every frame', (
+    testWidgets('keeps up with a target that content pushes away in every '
+        'frame', (WidgetTester tester) async {
+      final _View view = await landed(tester);
+      for (int i = 0; i < 35; i++) {
+        view.height.value *= 2;
+        await tester.pump(const Duration(milliseconds: 16));
+      }
+      await view.frames();
+      expect(_topOf(tester, 'Footnotes'), closeTo(0, 1));
+      // Mutation that fails this test: _stepToHeld searching by offsets
+      // alone, which the next push outruns.
+    });
+
+    testWidgets('gives up a target that its host never builds', (
       WidgetTester tester,
     ) async {
-      final _View view = await landed(tester);
-      // Each push is further than the steps before it reach, as a step goes
-      // by the heights of the last frame.
-      Future<void> push(int frames) async {
-        for (int i = 0; i < frames; i++) {
-          view.height.value *= 2;
-          await tester.pump(const Duration(milliseconds: 16));
-        }
+      final _View view = _View(tester);
+      final _LosingHost host = _LosingHost();
+      attachControllerHostSource(view.controller, host);
+      await view.show(_source(_lateBlock));
+      expect(
+        await view.land(view.controller.scrollToAnchor('footnotes')),
+        isTrue,
+      );
+      host.context = tester.element(find.byType(SliverMarkdownDocument));
+      for (int i = 0; i < 40; i++) {
+        view.height.value = i.isEven ? 3000 : 40;
+        await tester.pump(const Duration(milliseconds: 16));
       }
-
-      await push(30);
-      final double offset = view.scroll.offset;
-      await push(5);
-      await view.frames();
-      expect(view.scroll.offset, offset);
+      expect(host.asked, 16);
       // Mutation that fails this test: no limit on `steps`.
     });
 
@@ -576,6 +619,18 @@ void main() {
         '${_paragraphs(30, 'word ' * 30)}$_lateBlock## Last\n\n'
         '${_paragraphs(12, 'End')}';
 
+    /// Shows that source with the heading laid out and the last paragraphs
+    /// not. A jump over more than a viewport starts at the heading or at the
+    /// end, which lays them out.
+    Future<void> showNearEnd(_View view, {double viewHeight = 500}) async {
+      await view.show(pastEnd, viewHeight: viewHeight);
+      await view.land(
+        view.controller.jumpToPlace(const MarkdownReadingPlace(blockIndex: 27)),
+      );
+      expect(_text('Last'), findsOneWidget);
+      expect(_text('End 11.'), findsNothing);
+    }
+
     for (final Duration duration in <Duration>[
       Duration.zero,
       const Duration(milliseconds: 220),
@@ -586,9 +641,9 @@ void main() {
           '${duration.inMilliseconds} ms reaches past the end of the content',
           (WidgetTester tester) async {
             final _View view = _View(tester);
-            await view.show(pastEnd);
+            await showNearEnd(view);
             final double sentTo = await view.sentPastEnd(
-              toPlace
+              () => toPlace
                   ? view.controller.jumpToPlace(
                       view.headingPlace,
                       duration: duration,
@@ -621,9 +676,9 @@ void main() {
       'of the content',
       (WidgetTester tester) async {
         final _View view = _View(tester);
-        await view.show(pastEnd, viewHeight: 491.3);
+        await showNearEnd(view, viewHeight: 491.3);
         final double sentTo = await view.sentPastEnd(
-          view.controller.scrollToAnchor('last'),
+          () => view.controller.scrollToAnchor('last'),
         );
         await view.frames(60);
         expect(sentTo - view.scroll.offset, inExclusiveRange(0, 0.5));
@@ -641,7 +696,7 @@ void main() {
       'the content',
       (WidgetTester tester) async {
         final _View view = _View(tester);
-        await view.show(pastEnd);
+        await showNearEnd(view);
         final Future<bool> jump = view.controller.scrollToAnchor('last');
         final ScrollPosition position = view.scroll.position;
         for (
@@ -682,7 +737,7 @@ void main() {
         for (int frame = 1; frame <= 20; frame++) {
           await tester.pumpWidget(const SizedBox());
           final _View view = _View(tester);
-          await view.show(pastEnd);
+          await showNearEnd(view);
           final Future<bool> jump = view.controller.scrollToAnchor('last');
           await tester.pump();
           await view.frames(frame);
@@ -710,8 +765,8 @@ void main() {
     testWidgets('gives way to a drag that starts on a view held past the end '
         'of the content', (WidgetTester tester) async {
       final _View view = _View(tester);
-      await view.show(pastEnd);
-      await view.sentPastEnd(view.controller.scrollToAnchor('last'));
+      await showNearEnd(view);
+      await view.sentPastEnd(() => view.controller.scrollToAnchor('last'));
       final double before = view.scroll.offset;
       final TestGesture gesture = await tester.startGesture(
         const Offset(300, 200),

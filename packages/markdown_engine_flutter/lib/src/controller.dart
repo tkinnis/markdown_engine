@@ -612,6 +612,13 @@ final class MarkdownController extends ChangeNotifier {
       _setReadingPlace(_pendingPlaceForReading(pending));
       _initialPlaceAttempts = 0;
       _maybeScheduleInitialPlaceJump();
+    } else if (docChanged &&
+        document.blocks.isNotEmpty &&
+        _readingPlace.blockIndex >= document.blocks.length) {
+      // The place names a block the document does not have. Where the view
+      // then is need not be reported by a scroll.
+      _lockedPlace = null;
+      _schedulePostFrameScrollSync();
     }
     if (incrementParseCount) {
       _parseCount++;
@@ -1097,7 +1104,9 @@ final class MarkdownController extends ChangeNotifier {
         regionOf: () => _hostScrollRegion(pos),
         position: pos,
       );
-      double nextOffset = search.initialOffset(0.0);
+      double nextOffset =
+          _startAtBlock(pos, target.path.first, null) ??
+          search.initialOffset(0.0);
 
       const int maxHops = 12;
       for (int hop = 0; hop < maxHops; hop++) {
@@ -1133,7 +1142,9 @@ final class MarkdownController extends ChangeNotifier {
           return revealThroughBlock(postJumpBlock);
         }
 
-        final double? stepped = search.step(_measureMountedBlocks(pos), 0.0);
+        final double? stepped =
+            _startAtBlock(pos, target.path.first, null) ??
+            search.step(_measureMountedBlocks(pos), 0.0);
         if (stepped == null) {
           break;
         }
@@ -2601,13 +2612,16 @@ final class MarkdownController extends ChangeNotifier {
       final List<_MountedBlockMetrics> mounted = _measureMountedBlocks(pos);
       final ({double? offset, double? itemHop, int? nestedDepth}) measured =
           _measurePlace(pos, jump, mounted);
-      final double? itemHop = measured.itemHop;
+      final double? raw = measured.offset;
+      final double? start = raw == null
+          ? _startAtBlock(pos, _document.blocks[jump.docIndex], jump.wantItem)
+          : null;
+      final double? itemHop = start ?? measured.itemHop;
       if (itemHop != null) {
         pos.jumpTo(itemHop);
         await WidgetsBinding.instance.endOfFrame;
         continue;
       }
-      final double? raw = measured.offset;
       if (raw != null) {
         final double clamped = _clampToExtents(pos, raw);
         if ((clamped - pos.pixels).abs() <= 0.5) {
@@ -2863,13 +2877,22 @@ final class MarkdownController extends ChangeNotifier {
         return row != null &&
                 item is _MountedListMetrics &&
                 item.itemAt(row) == null
-            ? item.stepToward(row, position)
+            ? _startAtBlock(position, _document.blocks[docIndex], row) ??
+                  item.stepToward(row, position)
             : null;
       }
     }
     final int? visibleIndex = _visibleIndexForDocIndex(docIndex);
     if (mounted.isEmpty || visibleIndex == null) {
       return null;
+    }
+    final double? start = _startAtBlock(
+      position,
+      _document.blocks[docIndex],
+      row,
+    );
+    if (start != null) {
+      return start;
     }
     final int visibleCount = _visibleDocIndices().length;
     _BlockSearch? search = hold.search;
@@ -4708,6 +4731,35 @@ final class MarkdownController extends ChangeNotifier {
     return (low: clampedLow, high: clampedHigh);
   }
 
+  /// The offset to scroll [position] to so that the top-level block [block],
+  /// or its row [row], which is not mounted, is at the top of the viewport
+  /// after one layout, or `null` when no host in [position] can start one
+  /// there. Where a host lays such a block out is an estimate that differs
+  /// from frame to frame, so a search by offsets need not find it.
+  double? _startAtBlock(
+    ScrollPosition position,
+    MarkdownBlockNode block,
+    int? row,
+  ) {
+    final String id = row == null
+        ? block.blockId
+        : _splitOf(block)?.rowAt(row).path.last.blockId ?? block.blockId;
+    for (final BlockVisibilitySource source
+        in _hostSources ?? const <BlockVisibilitySource>[]) {
+      final BuildContext? context = source.hostContext;
+      if (context == null ||
+          !context.mounted ||
+          !identical(Scrollable.maybeOf(context)?.position, position)) {
+        continue;
+      }
+      final double? offset = source.startAtBlock(id);
+      if (offset != null) {
+        return _clampToExtents(position, offset);
+      }
+    }
+    return null;
+  }
+
   /// Inclusive visible-index range `[first, last]` covered by the sliver hosts
   /// attached to [position], defaulting to `[0, visibleCount - 1]` when no
   /// attached host reports slice bounds.
@@ -4999,6 +5051,12 @@ abstract interface class BlockVisibilitySource {
   /// Block id of the last visible block this host renders, or `null` when
   /// the host renders no blocks.
   String? get lastRenderedBlockId;
+
+  /// Has the host's next layout start with the block, or the row of a split
+  /// block, named [blockId] at the top of the viewport, and returns the
+  /// scroll offset to jump to for that, or `null` when the host cannot: it
+  /// does not render the block, or has measured nothing to place it by.
+  double? startAtBlock(String blockId);
 
   /// Sets the callback run after the host's sliver finishes a layout, or
   /// removes it when [callback] is `null`.
