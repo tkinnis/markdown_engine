@@ -615,23 +615,31 @@ void main() {
         return SizedBox(height: block < 20 ? 60 : 300);
       },
     );
-    Future<void> show(int count) => tester.pumpWidget(
-      MaterialApp(
-        home: CustomScrollView(
-          controller: scroll,
-          slivers: <Widget>[
-            SliverMarkdownDocument(
-              document: const MarkdownEngine().parse(
-                <String>[for (int i = 0; i < count; i++) '```\nblock $i\n```']
-                    .join('\n\n'),
+    // The blocks that stay keep their identity, as in a stream.
+    const IncrementalMarkdownParser parser = IncrementalMarkdownParser();
+    IncrementalParseResult? parsed;
+    Future<void> show(int count) {
+      parsed = parser.parseIncremental(
+        <String>[for (int i = 0; i < count; i++) '```\nblock $i\n```']
+            .join('\n\n'),
+        previousResult: parsed,
+      );
+      return tester.pumpWidget(
+        MaterialApp(
+          home: CustomScrollView(
+            controller: scroll,
+            slivers: <Widget>[
+              SliverMarkdownDocument(
+                document: parsed!.document,
+                delegates: delegates,
               ),
-              delegates: delegates,
-            ),
-            const SliverToBoxAdapter(child: SizedBox(height: 3000)),
-          ],
+              const SliverToBoxAdapter(child: SizedBox(height: 3000)),
+            ],
+          ),
         ),
-      ),
-    );
+      );
+    }
+
     await show(20);
     for (int i = 0; i < 4; i++) {
       scroll.jumpTo(scroll.offset + 600);
