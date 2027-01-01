@@ -307,7 +307,9 @@ void main() {
           int shown = 0;
           for (final double part in <double>[
             0.9, 0.93, 0.95, 0.96, 0.97, 0.98, 0.985, //
-            0.99, 0.992, 0.994, 0.996, 0.998, 0.999, 1,
+            0.99, 0.992, 0.994, 0.996, 0.998, 0.999, //
+            // So near that the region reaches the end, and the view does not.
+            1 - 1e-4, 1,
           ]) {
             await view.close();
             await view.show();
@@ -604,7 +606,7 @@ void main() {
 
     // Mutations: correct the offset where the room above runs out while the
     // animation runs; leave the rows where they are at rest.
-    for (final double to in <double>[0, 40]) {
+    for (final double to in <double>[0, 40, 500]) {
       testWidgets('an animation to $to moves the view by its own steps where '
           'the blocks above need more room than they have', (
         WidgetTester tester,
@@ -656,9 +658,11 @@ void main() {
           } else {
             expect(_View.moved(before, view.tops()), moreOrLessEquals(0));
             // The blocks above have their room again.
-            await view.jumpTo(math.max(0, view.scroll.offset - 200));
-            await tester.pumpAndSettle();
-            view.expectCovered();
+            final Map<int, double> tops = view.tops();
+            expect(
+              view.scroll.offset + tops[tops.keys.reduce(math.min)]!,
+              greaterThan(-0.01),
+            );
           }
         }
       });
@@ -1173,12 +1177,14 @@ void main() {
       }
     });
 
-    // Mutation: step to a block that is not laid out by the offsets of the
-    // laid-out ones alone, which are estimates of their own in every frame.
+    // Mutations: step to a block that is not laid out by the offsets of the
+    // laid-out ones alone, which are estimates of their own in every frame;
+    // put row 0 at 0 without a correction when the jump reaches it.
     for (final (String name, double Function(int) heights)
         in <(String, double Function(int))>[
           ('a tall first block', _tallFirst),
           ('blocks of mixed heights', _mixed),
+          ('low first blocks', (int block) => block < 50 ? 1 : 400),
         ]) {
       for (final double from in <double>[0, 0.5, 1]) {
         testWidgets('every heading is reached from $from of the extent, over '
@@ -1210,7 +1216,7 @@ void main() {
             int frames = 0;
             await tester.idle();
             while (reached == null) {
-              expect(++frames, lessThanOrEqualTo(4), reason: '$part');
+              expect(++frames, lessThanOrEqualTo(2), reason: '$part');
               await tester.pump(const Duration(milliseconds: 16));
             }
             expect(reached, isTrue, reason: '$part');
