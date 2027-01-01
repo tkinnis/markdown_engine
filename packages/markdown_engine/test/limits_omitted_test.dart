@@ -3466,7 +3466,9 @@ void main() {
         );
         final HtmlBlockNode reconciledShiftedHtml =
             reconciledShifted.blocks[1] as HtmlBlockNode;
-        expect(reconciledShiftedHtml.blockId, isNot(prevHtml.blockId));
+        // Only the number in its heading's anchor differs: it is the block the
+        // heading before it moved.
+        expect(reconciledShiftedHtml.blockId, prevHtml.blockId);
         expect(reconciledShiftedHtml.blockId, isNot(shiftedNextHtml.blockId));
         expect(identical(reconciledShiftedHtml, prevHtml), isFalse);
         expect(identical(reconciledShiftedHtml, shiftedNextHtml), isFalse);

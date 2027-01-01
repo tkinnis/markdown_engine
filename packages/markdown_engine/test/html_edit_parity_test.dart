@@ -179,9 +179,49 @@ List<String> _textIds(List<MarkdownBlockNode> blocks) {
   return out;
 }
 
+/// Expects each top-level block [edit] left where it was in [before] to have
+/// the ids in [after] it had there, with those of the blocks inside it: the
+/// blocks before the edit and after it, each up to the first that differs.
+void _expectIdsKept(
+  MarkdownDocument before,
+  MarkdownDocument after,
+  _Edit edit,
+  String reason,
+) {
+  final List<MarkdownBlockNode> was = before.blocks;
+  final List<MarkdownBlockNode> now = after.blocks;
+  final int moved = edit.insert.length - edit.length;
+  bool same(MarkdownBlockNode a, MarkdownBlockNode b, int delta) =>
+      a.span.startOffset + delta == b.span.startOffset &&
+      a.span.endOffset + delta == b.span.endOffset &&
+      blockContentEqualsNoHash(a, b);
+  void expectSame(MarkdownBlockNode a, MarkdownBlockNode b) => expect(
+    _idsOf(<MarkdownBlockNode>[b]),
+    _idsOf(<MarkdownBlockNode>[a]),
+    reason: 'ids at ${b.span.startOffset}, $reason',
+  );
+  final int shorter = math.min(was.length, now.length);
+  int head = 0;
+  while (head < shorter &&
+      was[head].span.endOffset < edit.at &&
+      same(was[head], now[head], 0)) {
+    expectSame(was[head], now[head]);
+    head++;
+  }
+  for (int tail = 1; tail <= shorter - head; tail++) {
+    final MarkdownBlockNode a = was[was.length - tail];
+    final MarkdownBlockNode b = now[now.length - tail];
+    if (a.span.startOffset <= edit.at + edit.length || !same(a, b, moved)) {
+      return;
+    }
+    expectSame(a, b);
+  }
+}
+
 /// [source] with [edits] made in turn, each compared with a full parse of the
-/// text it gives, but for the ids: those are each held by one block. Answers
-/// the document the last edit gives.
+/// text it gives, but for the ids: those are each held by one block, and kept
+/// by a block the edit does not reach. Answers the document the last edit
+/// gives.
 MarkdownDocument _expectEdits(
   String source,
   List<_Edit> edits,
@@ -195,6 +235,7 @@ MarkdownDocument _expectEdits(
   for (final _Edit edit in edits) {
     text = text.replaceRange(edit.at, edit.at + edit.length, edit.insert);
     done.write(' -> ${Uri.encodeFull(text)}');
+    final MarkdownDocument before = document;
     try {
       document = const IncrementalMarkdownParser()
           .parseIncremental(
@@ -229,27 +270,42 @@ MarkdownDocument _expectEdits(
       isEmpty,
       reason: 'ids of the Markdown layer, $at',
     );
+    _expectIdsKept(before, document, edit, at);
   }
   return document;
 }
 
-/// [source] streamed one character at a time, each published document
-/// compared with a full parse of the text so far.
-void _expectStreamed(String source, MarkdownOptions options, {String? reason}) {
+/// [source] streamed [size] characters at a time, each published document and
+/// the finished one compared with a full parse of the text so far.
+void _expectStreamed(
+  String source,
+  MarkdownOptions options, {
+  int size = 1,
+  String? reason,
+}) {
   final StreamingMarkdownController controller = StreamingMarkdownController(
     options: options,
   );
-  for (int end = 1; end <= source.length; end++) {
-    controller.append(source[end - 1]);
+  void expectParsed(int end) {
     final MarkdownDocument streamed = controller.document;
     final MarkdownDocument full = _engine.parse(
       source.substring(0, end),
       options: options,
     );
-    final String at = '${reason ?? ''} ${Uri.encodeFull(source)} to $end';
+    final String at =
+        '${reason ?? ''} ${Uri.encodeFull(source)} to $end by $size';
     expect(streamed.toHtml(), full.toHtml(), reason: at);
     expect(_outline(streamed.blocks), _outline(full.blocks), reason: at);
+    expect(_sharedIds(streamed.blocks), isEmpty, reason: 'ids, $at');
   }
+
+  for (int start = 0; start < source.length; start += size) {
+    final int end = math.min(start + size, source.length);
+    controller.append(source.substring(start, end));
+    expectParsed(end);
+  }
+  controller.finish();
+  expectParsed(source.length);
   controller.dispose();
 }
 
@@ -788,6 +844,87 @@ void main() {
       }
     });
 
+    // Mutation: in `_matchPrefixSuffixHash`, pair from the start whatever
+    // `inPlaceFromStart` is.
+    group('and not one the edit made equal to it', () {
+      for (final (String source, _Edit edit, MarkdownOptions options)
+          in <(String, _Edit, MarkdownOptions)>[
+            ('[1]:l>\n\n><e>', _edit(5, 0, '\n'), _options()),
+            (
+              '<ul>\n\n**a** `b`\n\n**a** `b`',
+              _edit(15, 0, '\n:'),
+              _options(blockDepth: 1),
+            ),
+            (
+              '\n<l>\n\n***<n>',
+              _edit(0, 2, '***<'),
+              _options(blockDepth: 3, inlineDepth: 2),
+            ),
+          ]) {
+        test(Uri.encodeFull(source), () {
+          final MarkdownDocument before = _engine.parse(
+            source,
+            options: options,
+          );
+          final MarkdownDocument after = _expectEdits(source, <_Edit>[
+            edit,
+          ], options);
+          expect(after.blocks.last.blockId, before.blocks.last.blockId);
+        });
+      }
+    });
+
+    // Mutation: in `findPrevBlockAt`, answer the block found first.
+    test('where an empty one starts at the same place', () {
+      _expectEdits('t\n\n:<div></div>\n<div\n\n```\n```\n[]:', <_Edit>[
+        _edit(31, 0, '<dd>'),
+      ], _options(blockDepth: 2, inlineDepth: 1));
+    });
+
+    // Mutation: in `_resolveDirtyWindow`, leave out `inPlaceFromStart`.
+    test('where an empty one goes on after the edit', () {
+      const String source = '<<div></div>\n';
+      final MarkdownDocument before = _engine.parse(
+        source,
+        options: _options(),
+      );
+      final MarkdownDocument after = _expectEdits(source, <_Edit>[
+        _edit(12, 0, '</p>'),
+      ], _options());
+      expect(after.blocks.last.blockId, before.blocks.last.blockId);
+    });
+
+    // Mutation: in `reconcileFallbackWindow`, match a section with blocks
+    // after it as any other block.
+    test('in a footnote section content comes to follow', () {
+      for (final (String source, String insert) in <(String, String)>[
+        ('<table>\n\n[^1]\n[^1]:<details><table>', '>'),
+        ('<summary>\n\n[^2]\n[^2]:<figure></summary>', 'a'),
+      ]) {
+        final MarkdownDocument before = _engine.parse(
+          source,
+          options: _options(),
+        );
+        final MarkdownDocument after = _expectEdits(source, <_Edit>[
+          _edit(source.length, 0, insert),
+        ], _options());
+        expect(after.blocks.last, isNot(isA<FootnoteSectionNode>()));
+        expect(
+          _idsOf(after.blocks.whereType<FootnoteSectionNode>().toList()),
+          _idsOf(before.blocks.whereType<FootnoteSectionNode>().toList()),
+        );
+      }
+    });
+
+    // Mutation: in `_resolveTable`, answer `resolved` without the previous
+    // ids of its cells' blocks.
+    test('in a cell of a table an edit changed before', () {
+      _expectEdits('|\n-|\n\n[^2]:', <_Edit>[
+        _edit(5, 0, 't<p>'),
+        _edit(15, 0, '\n'),
+      ], _options(blockDepth: 1));
+    });
+
     // Mutation: in `reconcileFallbackWindow`, pair a definition whose content
     // differs on content evidence alone.
     test('in a footnote an element left open before it reaches', () {
@@ -799,6 +936,22 @@ void main() {
       expect(
         _idsOf(edited.blocks),
         _idsOf(_engine.parse(source, options: _options()).blocks),
+      );
+    });
+  });
+
+  group('No two blocks hold one id', () {
+    // Mutation: in `_ownDirtyId`, answer the id as it is.
+    test('in the cells of a table written again', () {
+      _expectEdits('|\n-|\nb<details>', <_Edit>[_edit(15, 0, '>')], _options());
+    });
+
+    // Mutation: in `_unfreezeOpenList`, leave the tail's ids where they are.
+    test('in a list and a footnote streamed after it', () {
+      _expectStreamed(
+        '1.\n2. [^2]\n[^2]:',
+        const MarkdownOptions(smartPunctuation: false),
+        size: 7,
       );
     });
   });
@@ -828,6 +981,20 @@ void main() {
         contains('<h1 id="user-content-a-1">a<summary></summary></h1>'),
       );
     });
+  });
+
+  // Mutation: in `_appendDefinitionList`, end a group where the last node of
+  // its last definition does.
+  test('A definition group ends where its last block does', () {
+    final MarkdownDocument document = _engine.parse(
+      'term\n: <pre><code>\n',
+      options: _options(),
+    );
+    final DefinitionListNode list = document.blocks.first as DefinitionListNode;
+    expect(
+      list.groups.single.definitions.single.last.span.endOffset,
+      lessThanOrEqualTo(list.groups.single.span.endOffset),
+    );
   });
 
   group('A definition that starts with an HTML tag is read as HTML', () {

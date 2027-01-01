@@ -195,9 +195,12 @@ final class FallbackIdCarryOver {
         continue;
       }
       final SourceSpan span = nextMarkdownLayer[m].span;
-      final int q = span.endOffset <= normStart
-          ? findPrevBlockStartingAt(span.startOffset)
-          : findPrevBlockStartingAt(span.startOffset - offsetDelta);
+      final int q = findPrevBlockAt(
+        span.endOffset <= normStart
+            ? span.startOffset
+            : span.startOffset - offsetDelta,
+        span.length,
+      );
       final int p = q < 0 ? -1 : prevFoldOf[q];
       if (p < 0 ||
           p >= used.length ||
@@ -310,8 +313,29 @@ final class FallbackIdCarryOver {
   Map<String, FootnoteDefinitionNode>? _matchedOutsideFootnotes;
   Set<String>? _carriedFootnoteLabels;
 
-  /// Binary-searches [prevBlocks] for a block starting at [expectedPrevStart].
-  int findPrevBlockStartingAt(int expectedPrevStart) {
+  /// The index in [prevBlocks] of the block that starts at
+  /// [expectedPrevStart] and is [length] long, or -1. A paragraph an HTML
+  /// block left empty starts where the next block does.
+  int findPrevBlockAt(int expectedPrevStart, int length) {
+    final int found = _findPrevBlockStartingAt(expectedPrevStart);
+    if (found < 0 || prevBlocks[found].span.length == length) {
+      return found;
+    }
+    for (final int step in const <int>[-1, 1]) {
+      for (int p = found + step; p >= 0 && p < prevNonFnCount; p += step) {
+        final SourceSpan span = prevBlocks[p].span;
+        if (span.startOffset != expectedPrevStart) {
+          break;
+        }
+        if (span.length == length) {
+          return p;
+        }
+      }
+    }
+    return -1;
+  }
+
+  int _findPrevBlockStartingAt(int expectedPrevStart) {
     final int limit = prevNonFnCount;
     if (limit == 0) {
       return -1;
@@ -3449,11 +3473,10 @@ final class _InlineResolver {
   /// identity.
   MarkdownBlockNode _resolveInPlace(RawBlock raw, _CarryContext carry) {
     final FallbackIdCarryOver over = carry.over;
-    final int p = over.findPrevBlockStartingAt(raw.span.startOffset);
+    final int p = over.findPrevBlockAt(raw.span.startOffset, raw.span.length);
     if (p >= 0 && over.usedPrevMask[p] == 0) {
       final MarkdownBlockNode prev = over.prevBlocks[p];
-      if (prev.span.endOffset == raw.span.endOffset &&
-          !(_nestsLists && isListNestingRebuilt(prev)) &&
+      if (!(_nestsLists && isListNestingRebuilt(prev)) &&
           _rawTreeMatchesBlock(raw, prev)) {
         over.usedPrevMask[p] = 1;
         over._searchCursor = p + 1;
@@ -3526,11 +3549,13 @@ final class _InlineResolver {
 
       int matchedPrevIdx = -1;
       if (isPrefixOutside) {
-        final int p = carry.findPrevBlockStartingAt(raw.span.startOffset);
+        final int p = carry.findPrevBlockAt(
+          raw.span.startOffset,
+          raw.span.length,
+        );
         if (p >= 0 && carry.usedPrevMask[p] == 0) {
           final MarkdownBlockNode prev = carry.prevBlocks[p];
-          if (prev.span.endOffset == raw.span.endOffset &&
-              !(_nestsLists && isListNestingRebuilt(prev)) &&
+          if (!(_nestsLists && isListNestingRebuilt(prev)) &&
               _rawTreeMatchesBlock(raw, prev)) {
             matchedPrevIdx = p;
           }
@@ -3538,11 +3563,13 @@ final class _InlineResolver {
       } else if (isSuffixOutside) {
         final int expectedPrevStart = raw.span.startOffset - carry.offsetDelta;
         if (expectedPrevStart >= carry.normOldEnd) {
-          final int p = carry.findPrevBlockStartingAt(expectedPrevStart);
+          final int p = carry.findPrevBlockAt(
+            expectedPrevStart,
+            raw.span.length,
+          );
           if (p >= 0 && carry.usedPrevMask[p] == 0) {
             final MarkdownBlockNode prev = carry.prevBlocks[p];
-            if (prev.span.length == raw.span.length &&
-                !(_nestsLists && isListNestingRebuilt(prev)) &&
+            if (!(_nestsLists && isListNestingRebuilt(prev)) &&
                 _rawTreeMatchesBlock(raw, prev)) {
               matchedPrevIdx = p;
             }
@@ -5039,11 +5066,50 @@ final class _InlineResolver {
     }
     // A cell cut to no block leaves the rest of its conversion to the
     // table, the one node that holds it; a kept identity carries it already.
-    return restOmitted && !keptIdentity
+    final TableNode resolved = restOmitted && !keptIdentity
         ? attachHtmlInheritedContext(
             table,
             const HtmlInheritedContext(restOmitted: true),
           )
+        : table;
+    return holdsBlocks && prev is TableNode && tableHoldsBlocks(prev)
+        ? _withCellBlockIdsOf(prev, resolved)
+        : resolved;
+  }
+
+  /// [table] with the ids the blocks in the cells of [prev], its previous
+  /// version, have: an edit that changed the table gave them other ids than
+  /// those a table makes from its own. Left as it is where the cells hold
+  /// other blocks than they did.
+  static TableNode _withCellBlockIdsOf(TableNode prev, TableNode table) {
+    final Map<String, String> ids = <String, String>{};
+    bool pair(MarkdownBlockNode a, MarkdownBlockNode b) {
+      final List<List<MarkdownBlockNode>> before = childBlockListsOf(
+        a,
+      ).toList();
+      final List<List<MarkdownBlockNode>> after = childBlockListsOf(b).toList();
+      if (a.runtimeType != b.runtimeType || before.length != after.length) {
+        return false;
+      }
+      if (a.blockId != b.blockId) {
+        ids[b.blockId] = a.blockId;
+      }
+      for (int i = 0; i < after.length; i++) {
+        if (before[i].length != after[i].length) {
+          return false;
+        }
+        for (int j = 0; j < after[i].length; j++) {
+          if (!pair(before[i][j], after[i][j])) {
+            return false;
+          }
+        }
+      }
+      return true;
+    }
+
+    return pair(prev, table) && ids.isNotEmpty
+        ? rebindBlockIdsWithAllocator(table, (String id) => ids[id] ?? id)
+              as TableNode
         : table;
   }
 

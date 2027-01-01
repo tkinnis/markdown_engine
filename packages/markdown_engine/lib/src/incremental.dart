@@ -748,6 +748,7 @@ final class IncrementalMarkdownParser {
                 prevEnd: prevFoldEnd,
                 nextBlocks: window,
                 initialMaxGen: nextIdGen,
+                inPlaceFromStart: true,
                 // The previous document's ids are of generations up to
                 // [baseGen], and this edit's of [baseGen] + 1.
                 generationsBelow: nextIdGen > baseGen,
@@ -1941,7 +1942,8 @@ int _commonSuffixLen(String a, String b, int maxSuffix) {
 ///
 /// A window of one block on each side, neither a list, pairs the two blocks
 /// directly: a nested block left unmatched keeps the dirty parse's id, which
-/// is already collision-free. Any other window goes through the slice
+/// is already collision-free, but for one made from [windowBlockId]
+/// ([_ownDirtyId]). Any other window goes through the slice
 /// reconciler. Kept out of `parseIncremental` so that function compiles as it
 /// would without it.
 @pragma('vm:never-inline')
@@ -1984,7 +1986,7 @@ int _commonSuffixLen(String a, String b, int maxSuffix) {
       final MarkdownBlockNode? paired = pairWindowBlockParsedUnderItsId(
         prev,
         first,
-        _keepDirtyId,
+        (String id) => _ownDirtyId(id, windowBlockId, dirtyIdPrefix),
       );
       if (identical(paired, first)) {
         // A leaf, whose only id is the previous block's.
@@ -2019,6 +2021,7 @@ int _commonSuffixLen(String a, String b, int maxSuffix) {
         prevEnd: prevEnd,
         nextBlocks: dirtyBlocks,
         initialMaxGen: dirtyGen,
+        inPlaceFromStart: true,
       );
   assert(
     windowBlockId == null ||
@@ -2057,14 +2060,15 @@ List<MarkdownBlockNode> _giveBackWindowBlockId(
   String windowBlockId,
   String dirtyIdPrefix,
 ) {
-  final String fresh = '${dirtyIdPrefix}b-1';
   final List<MarkdownBlockNode> out = List<MarkdownBlockNode>.of(
     dirtyBlocks,
     growable: false,
   );
   out[0] = rebindBlockIdsWithAllocator(
     dirtyBlocks[0],
-    (String id) => id == windowBlockId ? fresh : id,
+    (String id) => id == windowBlockId
+        ? '${dirtyIdPrefix}b-1'
+        : _ownDirtyId(id, windowBlockId, dirtyIdPrefix),
   );
   return out;
 }
@@ -2108,6 +2112,12 @@ bool _holdsBlockId(MarkdownBlockNode block, String id) {
 /// The allocator of a one-block window: a nested block left unmatched keeps
 /// the dirty parse's id, which no other block of the document holds.
 String _keepDirtyId(String id) => id;
+
+/// [id], which the dirty parse gave a block, or one of this edit's own in its
+/// place when it is made from [windowBlockId], as those of the blocks in a
+/// table's cells are: the previous version of the block can hold it too.
+String _ownDirtyId(String id, String windowBlockId, String dirtyIdPrefix) =>
+    id.startsWith('$windowBlockId-') ? '$dirtyIdPrefix$id' : id;
 
 final DebugCounterSlot<DebugStepCount> _windowHeadingVisits =
     DebugCounterSlot<DebugStepCount>();

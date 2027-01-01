@@ -226,6 +226,13 @@ bool _bucketContainsEqualItem(
   return false;
 }
 
+/// Pairs the nodes of two windows that are equal: those at the start of both,
+/// those at their end, then the rest by content hash.
+///
+/// With [inPlaceFromStart], for blocks with source offsets of their own, only
+/// nodes that start at one offset pair from the start: one an edit moved
+/// stands at its place from the end, whatever equal one the edit put before
+/// it.
 ({int prefixLen, int prevEnd, int nextEnd})
 _matchPrefixSuffixHash<T extends MarkdownBlockNode>({
   required List<T> prevNodes,
@@ -236,6 +243,7 @@ _matchPrefixSuffixHash<T extends MarkdownBlockNode>({
   int? prevLimit,
   Map<int, _IndexBucket>? prebuiltPrevBuckets,
   bool deferHeadingSlugCompare = false,
+  bool inPlaceFromStart = false,
   required ReconcileTelemetry? telemetry,
 }) {
   final int resolvedPrevLimit = prevLimit ?? prevNodes.length;
@@ -264,9 +272,15 @@ _matchPrefixSuffixHash<T extends MarkdownBlockNode>({
 
   int prefixLen = 0;
   final int minLen = prevLen < nextLen ? prevLen : nextLen;
-  while (prefixLen < minLen) {
+  // Whether the pair after the prefix was compared, and is not equal.
+  bool stoppedAtPair = false;
+  while (prefixLen < minLen &&
+      (!inPlaceFromStart ||
+          prevNodes[prevStart + prefixLen].span.startOffset ==
+              nextNodes[prefixLen].span.startOffset)) {
     final int entry = entryOf(prefixLen, prefixLen);
     if (entry == _unmatched) {
+      stoppedAtPair = true;
       break;
     }
     matchPrevForNext[prefixLen] = entry;
@@ -280,7 +294,7 @@ _matchPrefixSuffixHash<T extends MarkdownBlockNode>({
   // last of both windows the suffix stops at it too.
   while (prevEnd >= prefixLen &&
       nextEnd >= prefixLen &&
-      !(prevEnd == prefixLen && nextEnd == prefixLen && prefixLen < minLen)) {
+      !(stoppedAtPair && prevEnd == prefixLen && nextEnd == prefixLen)) {
     final int entry = entryOf(prevEnd, nextEnd);
     if (entry == _unmatched) {
       break;
@@ -311,13 +325,12 @@ _matchPrefixSuffixHash<T extends MarkdownBlockNode>({
     }
   }
 
-  // One block left on each side is the pair the prefix stopped at, which
-  // is not equal.
+  // One block left on each side is a pair compared already, which is not
+  // equal.
   if (prefixLen <= prevEnd &&
       prefixLen <= nextEnd &&
       !(prevEnd == prefixLen &&
           nextEnd == prefixLen &&
-          prefixLen < minLen &&
           prebuiltPrevBuckets == null)) {
     final Map<int, _IndexBucket> buckets =
         prebuiltPrevBuckets ??
@@ -839,6 +852,9 @@ final class _IdReservationState {
 /// against [nextBlocks] without allocating temporary [MarkdownDocument] wrappers
 /// or `sublist` copies.
 ///
+/// With [inPlaceFromStart], the blocks pair from the start of the slice while
+/// they start where they did ([_matchPrefixSuffixHash]).
+///
 /// With [generationsBelow], every id [prevBlocks] holds has a generation
 /// below [initialMaxGen] and every id [nextBlocks] holds one at or below
 /// it, so a fresh id, of the generation after [initialMaxGen], meets none
@@ -850,6 +866,7 @@ final class _IdReservationState {
   required int prevEnd,
   required List<MarkdownBlockNode> nextBlocks,
   required int initialMaxGen,
+  bool inPlaceFromStart = false,
   bool generationsBelow = false,
   Map<List<MarkdownBlockNode>, SharedChildEnds>? sharedEnds,
   Map<List<MarkdownBlockNode>, KnownChildEnds>? knownEnds,
@@ -863,6 +880,7 @@ final class _IdReservationState {
         prevEnd: prevEnd,
         nextBlocks: nextBlocks,
         initialMaxGen: initialMaxGen,
+        inPlaceFromStart: inPlaceFromStart,
         generationsBelow: generationsBelow,
         sharedEnds: sharedEnds,
       ),
@@ -886,6 +904,7 @@ final class _IdReservationState {
         prevUsed: prevUsed,
         prevStart: prevStart,
         prevLimit: prevEnd,
+        inPlaceFromStart: inPlaceFromStart,
         telemetry: null,
       );
   final Map<int, int> listPartners = <int, int>{};
@@ -1369,10 +1388,22 @@ reconcileFallbackWindow({
   if (carry.foldUncarriedTopCount > 0 && nonFnNextLen > 0) {
     final List<int> winNextIndices = <int>[];
     final Uint8List carriedMask = carry.foldCarriedTopMask;
+    final FootnoteSectionNode? prevSection = carry.prevFootnoteSection;
     for (int n = 0; n < nonFnNextLen; n++) {
-      if (carriedMask[n] == 0) {
-        winNextIndices.add(n);
+      if (carriedMask[n] != 0) {
+        continue;
       }
+      final MarkdownBlockNode nextB = nextBlocks[n];
+      if (nextB is! FootnoteSectionNode || prevSection == null) {
+        winNextIndices.add(n);
+        continue;
+      }
+      // Content a raw end tag moved after the section: the previous one,
+      // which ends its document, is outside the window.
+      outBlocks ??= List<MarkdownBlockNode>.of(nextBlocks);
+      outBlocks[n] = blockContentEqualsNoHash(prevSection, nextB)
+          ? rebindMatchedBlock(prevSection, nextB)
+          : _pairChangedBlock(prevSection, nextB, allocateFreshId, null);
     }
 
     final List<int> winPrevIndices = <int>[];
@@ -1445,6 +1476,7 @@ reconcileFallbackWindow({
             nextNodes: winNext,
             matchPrevForNext: matchPrevForNext,
             prevUsed: prevUsed,
+            inPlaceFromStart: true,
             telemetry: null,
           );
       final Map<int, int> listPartners = <int, int>{};

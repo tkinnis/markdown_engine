@@ -5445,6 +5445,9 @@ final class StreamingMarkdownController {
     _clearOpenList(restoreHeadings: true);
     _tbTruncate(_settledBlocksOffset);
     _tail = '$frozen$_tail';
+    // The longer tail numbers its blocks from its own start, and a definition
+    // the shorter one made can stay in the document.
+    _advanceTailGroup();
     _fastTailKind = _fastNone;
   }
 
