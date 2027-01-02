@@ -108,3 +108,11 @@ Before completing any task or committing changes, verify all workspace gates pas
 * Keep every Markdown prose paragraph on a single line without hard-wrapped line breaks inside paragraphs.
 * Never commit private filesystem paths, third-party `node_modules/`, or unverified coverage/benchmark counts.
 * Use **Conventional Commits** (`feat(parser): ...`, `fix(gfm): ...`, `docs(reference): ...`, `chore(ci): ...`) and omit automated tool credits, trailer attributions, or synthetic author tags from commit messages, PR descriptions, and code comments.
+
+## 5. Issues for Released Versions
+
+* **Log it before fixing it**: a change to what a released version does has a GitHub issue before it is committed, whoever found the fault. That covers a bug, a missing feature, and a fault mended by moving a dependency or taking an upstream patch. A fault that is found and left for later gets its issue too.
+* Search the open and closed issues first, then open one issue per cause with the matching template and label. It names the released version the fault was reproduced on, the smallest input that shows it, what happens and what should. Never put private paths, private projects or the names of consuming applications in it.
+* The commit says `Refs #<id>`, and the package's changelog entry links the issue. Don't write `Closes #<id>`: it closes the issue when the commit reaches `main`, before anyone can install the fix. The issue stays open until a release holds the fix, and is then closed with a comment that names the version.
+* No issue is needed for a fault that was never in a release, or for tests, tooling and documentation that change nothing a release does.
+* A vulnerability is never a public issue: follow [`SECURITY.md`](SECURITY.md).
